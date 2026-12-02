@@ -13,11 +13,14 @@ export const CHAT_INSTRUCTIONS = [
 export async function streamChat({
   model,
   token,
+  userId,
   userEmail,
   messages,
 }: {
   model: LanguageModel;
   token: string;
+  /** For the tool-call log. */
+  userId: string;
   /** The wishlist read tools look up by email, so the model needs the user's own. */
   userEmail: string;
   messages: UIMessage[];
@@ -26,7 +29,7 @@ export async function streamChat({
     model,
     instructions: `${CHAT_INSTRUCTIONS} The signed-in user's email is ${userEmail}; use it for their own wishlist.`,
     messages: await convertToModelMessages(messages),
-    tools: buildChatTools(token),
+    tools: buildChatTools(token, userId),
     toolApproval: chatToolApproval(),
     stopWhen: stepCountIs(8),
   });

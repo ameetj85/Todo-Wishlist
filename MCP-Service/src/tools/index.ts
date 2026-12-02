@@ -3,7 +3,7 @@ import { todoTools } from "./todos";
 import { wishlistTools } from "./wishlist";
 
 export { invokeTool, SignInRequiredError } from "./define";
-export type { ToolDef, ToolKind } from "./define";
+export type { ToolCaller, ToolDef, ToolKind } from "./define";
 
 /**
  * Every tool this service offers. To add one: define it with defineTool() in a
@@ -13,4 +13,9 @@ export type { ToolDef, ToolKind } from "./define";
  */
 export function allTools(): ToolDef[] {
   return [...wishlistTools(), ...todoTools()];
+}
+
+/** The tools an anonymous caller may use (and is shown). */
+export function publicTools(): ToolDef[] {
+  return allTools().filter((def) => def.auth === "public");
 }

@@ -42,7 +42,7 @@ Item images (`item_image`) are never returned to the model. `add-item-from-url` 
 ## How the token is passed
 
 Sign-in is optional on `/mcp`, so any MCP client can connect with just the URL:
-- **No `Authorization` header:** the request runs anonymously. Only the three public wishlist tools work; every other tool answers that it needs sign-in.
+- **No `Authorization` header:** the request runs anonymously. The tool list shows only the three public wishlist tools, so clients aren't offered tools they can't use. Calling any other tool by name fails.
 - **A valid token:** every tool works.
 - **A token that is invalid, expired or revoked:** 401, so the client learns its token is bad.
 
@@ -95,7 +95,33 @@ Create a token on the app's Access Tokens page, then:
 
 - **Clients that only take a URL** (no headers) connect anonymously and get the three public tools.
 
-Rate limits are per caller, in memory: `MCP_RATE_LIMIT_PER_MIN` (120) and `CHAT_RATE_LIMIT_PER_MIN` (20). Over the limit, the service returns 429 with `Retry-After`.
+### Rate limits
+
+Limits are kept in memory, per minute. Over a limit, the service returns 429 with `Retry-After`. `/mcp` checks three in order:
+
+| Limit | Applies to | Default | Setting |
+|---|---|---|---|
+| Per IP | Every `/mcp` request | 300 | `MCP_IP_RATE_LIMIT_PER_MIN` |
+| Anonymous | Requests with no token, per IP | 30 | `MCP_ANON_RATE_LIMIT_PER_MIN` |
+| Signed in | Requests with a token, per token | 120 | `MCP_RATE_LIMIT_PER_MIN` |
+
+- **Why the anonymous limit is stricter:** the public tools can look up any wishlist by email, so scanning is kept slow.
+- **Why there is a per-IP ceiling:** it stops a client from rotating made-up tokens to dodge the per-token limit. Each made-up token would otherwise cost an Auth-REST-API lookup.
+- **Chat:** `/api/chat` has its own limit, `CHAT_RATE_LIMIT_PER_MIN` (20 per token).
+- **IP addresses** come from `X-Forwarded-For`, so behind nginx set it from `$remote_addr` (see DEPLOYMENT.md). Locally, without a proxy, all anonymous callers share one bucket.
+
+### Tool-call log
+
+Every tool call writes one line to stdout (`pm2 logs mcp-service`):
+
+```
+[tool] get-todos via=mcp user=4f1c0b2e-… ok ms=42
+[tool] get-wishlist via=mcp user=anonymous error="No wishlist found for <email>." ms=18
+```
+
+- **What a line records:** the tool, the route (`mcp` or `chat`), the user id (or `anonymous`), the outcome and the time taken.
+- **What it never records:** tool arguments. Email addresses in error messages are masked.
+- **Turning it off:** set `LOG_TOOL_CALLS=false`.
 
 ## Layout
 
@@ -103,7 +129,9 @@ Rate limits are per caller, in memory: `MCP_RATE_LIMIT_PER_MIN` (120) and `CHAT_
 src/tools/      tool definitions (one place for both MCP and chat)
 src/mcp/        registers the tools with the MCP server
 src/chat/       turns the tools into AI SDK tools, plus approval settings and the streamText call
-src/lib/        Auth-REST-API client, scraper client, token check and cache, rate limiter
+src/lib/        Auth-REST-API client, scraper client, token check and cache, rate limits, tool-call log
+src/smoke.ts    smoke-test checks for a running service (npm run smoke)
+scripts/        smoke.mts: the command-line runner for src/smoke.ts
 app/mcp/        MCP route
 app/api/chat/   chat route
 test/           node:test suite against a mock API and a mock scraper
@@ -116,6 +144,7 @@ cp .env.example .env.local   # set ANTHROPIC_API_KEY, API_BASE_URL, APP_URL and 
 npm install
 npm run dev                  # http://localhost:3100
 npm test                     # runs the MCP route in-process against mocks, no build needed
+npm run smoke                # checks a running service against the real API (see below)
 ```
 
 Put real values only in `.env.local`. Next.js loads it automatically, and git ignores it (`.env.*` in `.gitignore`). `.env.example` is committed, so it keeps placeholders only.
@@ -138,6 +167,19 @@ curl -N -X POST http://localhost:3100/api/chat \
   -H "content-type: application/json" -H "Authorization: Bearer <token>" \
   -d '{"messages":[{"id":"1","role":"user","parts":[{"type":"text","text":"What is still unpurchased on my wishlist?"}]}]}'
 ```
+
+## Smoke test against a real deployment
+
+`npm run smoke` connects to a running MCP-Service as a real MCP client and checks it against the real Auth-REST-API:
+- **Anonymous access:** only the public tools are listed, a public lookup works, and a made-up token gets a 401.
+- **Signed in:** the protected tools are listed, `get-todos` works, and a share link from `create-share-link` works for a public lookup.
+- **Writes (only with `SMOKE_WRITE=1`):** adds a todo, updates it, then deletes it again.
+
+```bash
+SMOKE_MCP_URL=http://127.0.0.1:3100/mcp SMOKE_EMAIL=you@example.com SMOKE_TOKEN=tw_pat_... SMOKE_WRITE=1 npm run smoke
+```
+
+Every setting is optional; checks that need a missing one are skipped. It exits with code 1 if any check fails. `npm test` also runs the same checks against the in-process test server.
 
 ## Deploying (VPS, pm2)
 

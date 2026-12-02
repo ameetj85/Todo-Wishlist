@@ -25,6 +25,6 @@ export async function POST(req: Request) {
   const user = auth.extra?.user as ApiUser;
 
   const { messages } = (await req.json()) as { messages: UIMessage[] };
-  const result = await streamChat({ model: anthropic(MODEL), token, userEmail: user.email, messages });
+  const result = await streamChat({ model: anthropic(MODEL), token, userId: user.id, userEmail: user.email, messages });
   return result.toUIMessageStreamResponse({ originalMessages: messages });
 }
