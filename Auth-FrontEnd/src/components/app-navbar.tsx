@@ -56,6 +56,7 @@ export function AppNavbar({
   const onWishlistPage = pathname === "/wishlist";
   const onAboutPage = pathname === "/about";
   const onChangePasswordPage = pathname === "/change-password";
+  const onAccessTokensPage = pathname === "/access-tokens";
   const onAdminConsolePage = pathname === "/admin-console";
   const isEmailValid = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(emailAddress.trim());
   const isDueTodayOpenFilterActive =
@@ -373,6 +374,16 @@ export function AppNavbar({
                       onClick={() => setIsProfileMenuOpen(false)}
                     >
                       Change Password
+                    </Link>
+                  ) : null}
+
+                  {isAuthenticated && !onAccessTokensPage ? (
+                    <Link
+                      href="/access-tokens"
+                      className="block rounded-md px-3 py-2 text-sm text-foreground hover:bg-accent"
+                      onClick={() => setIsProfileMenuOpen(false)}
+                    >
+                      Access Tokens
                     </Link>
                   ) : null}
 

@@ -2,7 +2,7 @@ import express, { type Request } from 'express';
 import bcrypt from 'bcryptjs';
 import { v4 as uuidv4 } from 'uuid';
 import { prisma } from '../db/prisma';
-import { requireAuth } from '../middleware/auth';
+import { requireAuth, requireUserAuth } from '../middleware/auth';
 import { sendPasswordResetEmail, sendVerificationEmail } from '../utils/email';
 import { toSqliteDate } from '../utils/dates';
 import config from '../config';
@@ -148,7 +148,7 @@ router.post('/logout-all', requireAuth, async (req, res) => {
   return res.json({ message: 'All sessions terminated' });
 });
 
-router.get('/me', requireAuth, (req, res) => {
+router.get('/me', requireUserAuth, (req, res) => {
   return res.json({ user: req.user });
 });
 
@@ -266,6 +266,11 @@ router.post('/reset-password', async (req, res) => {
     prisma.session.deleteMany({
       where: { userId: record.userId },
     }),
+    // A reset means the old password may be known to someone else, who could
+    // have created access tokens with it.
+    prisma.accessToken.deleteMany({
+      where: { userId: record.userId },
+    }),
   ]);
 
   return res.json({ message: 'Password reset successfully. Please log in with your new password.' });
@@ -316,6 +321,10 @@ router.post('/change-password', requireAuth, async (req, res) => {
         userId: req.user.id,
         id: { not: req.sessionId },
       },
+    }),
+    // Tokens created with the old password stop working too.
+    prisma.accessToken.deleteMany({
+      where: { userId: req.user.id },
     }),
   ]);
 

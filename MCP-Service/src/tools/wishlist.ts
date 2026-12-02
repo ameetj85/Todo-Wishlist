@@ -1,15 +1,38 @@
 import { z } from "zod";
-import { apiRequest, fetchPublicWishlist, withoutImage, type WishlistItem } from "../lib/api";
+import {
+  apiRequest,
+  fetchPublicWishlist,
+  shareTokenFrom,
+  withoutImage,
+  type PublicWishlistLookup,
+  type WishlistItem,
+} from "../lib/api";
 import { isScraperConfigured, scrapeProductPage } from "../lib/scraper";
 import { defineTool, type ToolDef } from "./define";
 
-const PUBLIC_NOTE = "Needs no sign-in: pass the email address of the wishlist's owner.";
+const PUBLIC_NOTE =
+  "Needs no sign-in: pass either the owner's email or a share link to their wishlist (exactly one).";
 const USER_NOTE =
-  "Requires sign-in: the user is identified by the session token in the request's Authorization header, so never ask for or pass a token.";
+  "Requires sign-in: the user is identified by the session or access token in the request's Authorization header, so never ask for or pass a token.";
 const FIELDS =
   "title, description, url, price, priority (0 = low, 1 = medium, 2 = high), quantity and purchased flag";
 
-const email = z.string().email().describe("Email address of the wishlist's owner.");
+// Who to look up: an email, or a share link from create-share-link / the app's "Create Link".
+const lookupFields = {
+  email: z.string().email().optional().describe("Email address of the wishlist's owner."),
+  shareLink: z
+    .string()
+    .min(1)
+    .optional()
+    .describe("A wishlist share link (https://…/shared-wishlist/…), or just the token at its end."),
+};
+
+function toLookup({ email, shareLink }: { email?: string; shareLink?: string }): PublicWishlistLookup {
+  if (email && shareLink) throw new Error("Pass either email or shareLink, not both.");
+  if (email) return { email };
+  if (shareLink) return { shareToken: shareTokenFrom(shareLink) };
+  throw new Error("Pass the owner's email or a share link to their wishlist.");
+}
 const itemId = z.number().int().positive().describe("The item's item_id, from get-wishlist.");
 const priority = z
   .union([z.literal(0), z.literal(1), z.literal(2)])
@@ -28,11 +51,11 @@ export const getWishlist = defineTool({
   name: "get-wishlist",
   title: "Get wishlist",
   description: `Retrieve every item on a user's wishlist, purchased or not, with each item's item_id, ${FIELDS}. ${PUBLIC_NOTE}`,
-  input: z.object({ email }),
+  input: z.object(lookupFields),
   kind: "read",
   auth: "public",
-  async run({ email }) {
-    const { ownerName, items } = await fetchPublicWishlist(email);
+  async run(input) {
+    const { ownerName, items } = await fetchPublicWishlist(toLookup(input));
     return { owner: ownerName, count: items.length, items };
   },
 });
@@ -41,11 +64,11 @@ export const getWishlistUnpurchased = defineTool({
   name: "get-wishlist-unpurchased",
   title: "Get unpurchased wishlist items",
   description: `Retrieve only the items on a user's wishlist that have not been purchased yet, with the same fields as get-wishlist. Use this for questions about what someone still wants or what to buy them. ${PUBLIC_NOTE}`,
-  input: z.object({ email }),
+  input: z.object(lookupFields),
   kind: "read",
   auth: "public",
-  async run({ email }) {
-    const { ownerName, items } = await fetchPublicWishlist(email);
+  async run(input) {
+    const { ownerName, items } = await fetchPublicWishlist(toLookup(input));
     const unpurchased = items.filter((item) => !item.purchased);
     return { owner: ownerName, count: unpurchased.length, items: unpurchased };
   },
@@ -55,12 +78,12 @@ export const getWishlistItem = defineTool({
   name: "get-wishlist-item",
   title: "Get one wishlist item",
   description: `Retrieve a single item from a user's wishlist by item_id, with its ${FIELDS}. ${PUBLIC_NOTE}`,
-  input: z.object({ email, itemId }),
+  input: z.object({ ...lookupFields, itemId }),
   kind: "read",
   auth: "public",
-  async run({ email, itemId }) {
+  async run({ itemId, ...lookup }) {
     // There is no public by-id endpoint, so look the item up in the public list.
-    const { ownerName, items } = await fetchPublicWishlist(email);
+    const { ownerName, items } = await fetchPublicWishlist(toLookup(lookup));
     const item = items.find((i) => i.item_id === itemId);
     if (!item) throw new Error(`Wishlist item ${itemId} not found on ${ownerName}'s wishlist.`);
     return { owner: ownerName, item };

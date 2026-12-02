@@ -1,7 +1,16 @@
 import assert from "node:assert/strict";
 import { after, before, beforeEach, describe, test } from "node:test";
 import { createMCPClient, type MCPClient } from "@ai-sdk/mcp";
-import { OWNER_EMAIL, startMockApi, startMockScraper, serveHandler, VALID_TOKEN, type MockState } from "./helpers";
+import {
+  OWNER_EMAIL,
+  SHARE_TOKEN,
+  startMockApi,
+  startMockScraper,
+  serveHandler,
+  VALID_PAT,
+  VALID_TOKEN,
+  type MockState,
+} from "./helpers";
 
 const SCRAPER_SECRET = "scraper-test-secret";
 const EXEC_OPTS = { toolCallId: "t", messages: [], context: {} } as never;
@@ -92,6 +101,8 @@ describe("auth", () => {
         ["add-item-from-url", { url: "https://shop.example/x" }],
         ["add-todo", { name: "x", description: "x", category: "x" }],
         ["complete-todo", { todoId: 1 }],
+        ["update-todo", { todoId: 1, name: "x" }],
+        ["delete-todo", { todoId: 1 }],
       ] as const) {
         const res = await call(name, args, anon);
         assert.ok(res.isError, `${name} should be refused`);
@@ -106,6 +117,17 @@ describe("auth", () => {
 
   test("a token that is sent but invalid gets a 401, not anonymous access", async () => {
     await assert.rejects(connect("wrong-token"), /401/);
+  });
+
+  test("a personal access token works like a session token", async () => {
+    const viaPat = await connect(VALID_PAT);
+    try {
+      const res = await call("get-todos", {}, viaPat);
+      assert.ok(!res.isError, res.text);
+      assert.equal(res.data.count, state.todos.length);
+    } finally {
+      await viaPat.close();
+    }
   });
 
   test("caches successful token checks", async () => {
@@ -128,11 +150,13 @@ describe("tool list", () => {
       "add-wishlist-item",
       "complete-todo",
       "create-share-link",
+      "delete-todo",
       "delete-wishlist-item",
       "get-todos",
       "get-wishlist",
       "get-wishlist-item",
       "get-wishlist-unpurchased",
+      "update-todo",
       "update-wishlist-item",
     ]);
     const byName = Object.fromEntries(tools.map((t) => [t.name, t]));
@@ -217,6 +241,50 @@ describe("wishlist tools", () => {
   });
 });
 
+describe("share links", () => {
+  const link = `https://wishlist.example/shared-wishlist/${encodeURIComponent(SHARE_TOKEN)}`;
+
+  test("the public tools accept a full share link or just its token, with no sign-in", async () => {
+    const anon = await connect();
+    try {
+      const all = await call("get-wishlist", { shareLink: link }, anon);
+      assert.ok(!all.isError, all.text);
+      assert.equal(all.data.owner, "Test");
+
+      const unpurchased = await call("get-wishlist-unpurchased", { shareLink: SHARE_TOKEN }, anon);
+      assert.ok(unpurchased.data.items.every((i: { purchased: boolean }) => !i.purchased));
+
+      const item = await call("get-wishlist-item", { shareLink: link, itemId: 1 }, anon);
+      assert.equal(item.data.item.title, "Headphones");
+
+      assert.equal(state.publicCalls.at(-1)?.lookup, `token:${SHARE_TOKEN}`);
+      assert.ok(state.publicCalls.every((c) => !c.sentAuth));
+    } finally {
+      await anon.close();
+    }
+  });
+
+  test("a link from create-share-link works with the public tools", async () => {
+    const { data } = await call("create-share-link");
+    const res = await call("get-wishlist", { shareLink: data.url });
+    assert.ok(!res.isError, res.text);
+  });
+
+  test("an invalid link, or neither or both of email and link, gets a clear error", async () => {
+    const bad = await call("get-wishlist", { shareLink: "https://wishlist.example/shared-wishlist/forged" });
+    assert.ok(bad.isError);
+    assert.match(bad.text, /Invalid share link/);
+
+    const neither = await call("get-wishlist", {});
+    assert.ok(neither.isError);
+    assert.match(neither.text, /email or a share link/);
+
+    const both = await call("get-wishlist", { email: OWNER_EMAIL, shareLink: SHARE_TOKEN });
+    assert.ok(both.isError);
+    assert.match(both.text, /not both/);
+  });
+});
+
 describe("todo tools", () => {
   test("get-todos with filters", async () => {
     assert.equal((await call("get-todos")).data.count, 2);
@@ -229,6 +297,28 @@ describe("todo tools", () => {
     assert.equal(added.due_date, "2026-12-24");
     const done = (await call("complete-todo", { todoId: added.todo_id })).data.updated;
     assert.equal(done.completed, true);
+  });
+
+  test("update-todo changes only the fields passed, and null clears the due date", async () => {
+    const updated = (await call("update-todo", { todoId: 1, category: "Shopping", dueDate: null })).data.updated;
+    assert.equal(updated.category, "Shopping");
+    assert.equal(updated.due_date, null);
+    assert.equal(updated.name, "Buy milk", "untouched fields stay");
+
+    const empty = await call("update-todo", { todoId: 1 });
+    assert.ok(empty.isError);
+    assert.match(empty.text, /at least one field/);
+  });
+
+  test("delete-todo removes the todo and says which one", async () => {
+    const added = (await call("add-todo", { name: "Temp", description: "Temp", category: "x" })).data.added;
+    const res = (await call("delete-todo", { todoId: added.todo_id })).data;
+    assert.deepEqual(res.deleted, { todo_id: added.todo_id, name: "Temp" });
+    assert.ok(!state.todos.some((t) => t.todo_id === added.todo_id));
+
+    const missing = await call("delete-todo", { todoId: 9999 });
+    assert.ok(missing.isError);
+    assert.match(missing.text, /not found/i);
   });
 });
 
@@ -251,7 +341,7 @@ describe("chat tools", () => {
   test("write and destructive tools need approval; read tools don't", async () => {
     const { chatToolApproval } = await import("../src/chat/tools");
     const approval = chatToolApproval();
-    for (const name of ["add-wishlist-item", "update-wishlist-item", "delete-wishlist-item", "add-item-from-url", "add-todo", "complete-todo"]) {
+    for (const name of ["add-wishlist-item", "update-wishlist-item", "delete-wishlist-item", "add-item-from-url", "add-todo", "complete-todo", "update-todo", "delete-todo"]) {
       assert.equal(approval[name], "user-approval", name);
     }
     for (const name of ["get-wishlist", "get-wishlist-unpurchased", "get-wishlist-item", "create-share-link", "get-todos"]) {

@@ -17,10 +17,32 @@ model User {
   updatedAt          String               @default(dbgenerated("(datetime('now'))")) @map("updated_at")
   sessions           Session[]
   resetTokens        PasswordResetToken[]
+  accessTokens       AccessToken[]
   todos              Todo[]
   wishlistItems      WishlistItem[]
 
   @@map("users")
+}
+
+// Personal access tokens: long-lived tokens a user creates for MCP and other
+// API clients. Only a SHA-256 hash of the token is stored; the token itself is
+// shown once, when it is created. They work on wishlist, todo and /me routes
+// only, never on account or admin routes.
+model AccessToken {
+  id         String  @id
+  userId     String  @map("user_id")
+  name       String
+  tokenHash  String  @unique @map("token_hash")
+  // First characters of the token, shown in lists so the user can tell tokens apart.
+  prefix     String
+  createdAt  String  @default(dbgenerated("(datetime('now'))")) @map("created_at")
+  // null = never expires.
+  expiresAt  String? @map("expires_at")
+  lastUsedAt String? @map("last_used_at")
+  user       User    @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId], map: "idx_access_tokens_user_id")
+  @@map("access_tokens")
 }
 
 model Session {

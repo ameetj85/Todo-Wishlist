@@ -7,6 +7,7 @@ Sections:
 2. [First deploy](#2-first-deploy)
 3. [Check it works](#3-check-it-works)
 4. [Deploying updates](#4-deploying-updates)
+   - [Releases that change Auth-REST-API or the frontend](#releases-that-change-auth-rest-api-or-the-frontend)
 5. [Rolling back](#5-rolling-back)
 6. [Making it reachable from outside (optional)](#6-making-it-reachable-from-outside-optional)
 7. [Troubleshooting](#7-troubleshooting)
@@ -155,6 +156,35 @@ Deploying MCP-Service doesn't require restarting `smashing` (the frontend) or Au
 
 ---
 
+### Releases that change Auth-REST-API or the frontend
+
+Some releases touch all three apps. The access tokens release is one: it adds an `access_tokens` table to Auth-REST-API's database and an Access Tokens page to the frontend. Deploy in this order: **API, then frontend, then MCP-Service.** Then each app only ever talks to a version of the API that already has what it needs.
+
+**1. Back up the database** (Auth-REST-API's SQLite file, `DB_PATH` in its `.env`, default `data/auth.db`).
+
+```bash
+cd <repo root>/Auth-REST-API
+cp data/auth.db "data/auth.backup-$(date +%Y-%m-%dT%H-%M-%S).db"
+```
+
+**2. Update the API and its database.**
+
+```bash
+git pull
+npm ci                     # also runs prisma generate and the TypeScript build
+npm run db:init            # prisma db push: adds new tables or columns to the database in .env
+pm2 restart <api process>  # whatever pm2 calls Auth-REST-API on this VPS
+curl -s http://127.0.0.1:<api port>/health
+```
+
+`db:init` only adds what the schema has and the database lacks. For the access tokens release, that is one new table, and existing data is untouched. If `prisma db push` ever warns that a change **would lose data**, stop and don't confirm. Nothing has changed yet, so there is nothing to restore.
+
+**3. Update the frontend.** Its usual deploy: `npm ci`, `npm run build`, `pm2 restart smashing`, then hard-refresh open tabs. Optionally, add `MCP_PUBLIC_URL=https://<mcp-host>/mcp` to the frontend's `.env`. The Access Tokens page then shows a ready-to-paste Claude Code command; without it, the command has a `<mcp-url>` placeholder.
+
+**4. Update MCP-Service** as in the steps above.
+
+**To undo** the access tokens release: put the backup file back in place while the API is stopped, then roll each app back to the previous commit. Leaving the extra table in place is also harmless; older code ignores it.
+
 ## 5. Rolling back
 
 ```bash
@@ -240,4 +270,7 @@ Start with `pm2 logs mcp-service`; errors go to the separate error log (`pm2 log
 | `/api/chat` fails straight away | `ANTHROPIC_API_KEY` missing or wrong | Set it in `.env.local` and restart. |
 | 429 "Too many requests" | Over the per-minute limit | Wait for the `Retry-After` seconds, or raise the limit in `.env.local`. |
 | Code changes don't seem to apply | The build or restart didn't happen | See [Deploying updates](#4-deploying-updates): check the commit and `.next/BUILD_ID`. |
-| A logged-out session still works for a short while | Token checks are cached for 60s | Expected. Lower or disable it with `AUTH_CACHE_TTL_MS`. |
+| A logged-out session or revoked access token still connects for a short while | Token checks are cached for 60s | Expected: the connection succeeds, but tool calls fail at once because each call is checked again by Auth-REST-API. Lower or disable the cache with `AUTH_CACHE_TTL_MS`. |
+| An access token gets 403 "cannot be used here" | It was sent to an account route (tokens, sessions, password, admin) | By design: access tokens only reach wishlist, todo and `/me` data. Sign in for account changes. |
+| Every access token stopped working at once | The password was changed or reset, which revokes them all | Create new tokens on the Access Tokens page. |
+| The Access Tokens page errors, or the API logs "no such table: access_tokens" | `npm run db:init` wasn't run after deploying the API | Run it in `Auth-REST-API`, then restart the API. |

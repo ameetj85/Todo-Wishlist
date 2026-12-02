@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // npm run db:cleanup
-// Removes expired sessions and used/expired password reset tokens.
+// Removes expired sessions, used/expired password reset tokens and expired access tokens.
 // Safe to run at any time; schedule with cron in production.
 
 import dotenv from 'dotenv';
@@ -23,9 +23,14 @@ async function main() {
     },
   });
 
+  const deletedAccessTokens = await prisma.accessToken.deleteMany({
+    where: { expiresAt: { lte: now } },
+  });
+
   console.log('Database cleanup complete.');
   console.log(`   Expired sessions removed      : ${deletedSessions.count}`);
   console.log(`   Expired/used reset tokens removed: ${deletedTokens.count}`);
+  console.log(`   Expired access tokens removed : ${deletedAccessTokens.count}`);
 }
 
 main()
