@@ -13,6 +13,8 @@ import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { CLIENT_LABELS, type ClientKind, clientSetupSnippet } from "@/lib/mcp-client-setup";
+import { cn } from "@/lib/utils";
 
 type AccessTokensManagerProps = {
   initialTokens: AccessTokenSummary[];
@@ -51,12 +53,15 @@ export function AccessTokensManager({ initialTokens, loadError, mcpUrl }: Access
   const [error, setError] = useState<string | null>(loadError);
   const [newToken, setNewToken] = useState<{ name: string; token: string } | null>(null);
   const [copied, setCopied] = useState(false);
+  const [client, setClient] = useState<ClientKind>("claude-desktop");
+  const [snippetCopied, setSnippetCopied] = useState(false);
   const [revokingId, setRevokingId] = useState<string | null>(null);
 
   async function handleCreate(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     setError(null);
     setCopied(false);
+    setSnippetCopied(false);
     setIsCreating(true);
 
     try {
@@ -97,9 +102,8 @@ export function AccessTokensManager({ initialTokens, loadError, mcpUrl }: Access
     }
   }
 
-  const claudeCodeCommand = newToken
-    ? `claude mcp add --transport http wishlist ${mcpUrl ?? "<mcp-url>"} --header "Authorization: Bearer ${newToken.token}"`
-    : null;
+  const targetUrl = mcpUrl ?? "<mcp-url>";
+  const snippet = newToken ? clientSetupSnippet(client, targetUrl, newToken.token) : null;
 
   return (
     <div className="space-y-6">
@@ -163,12 +167,75 @@ export function AccessTokensManager({ initialTokens, loadError, mcpUrl }: Access
             </button>
           </div>
           {copied ? <p className="text-xs text-emerald-700 dark:text-emerald-400">Copied.</p> : null}
-          <div className="space-y-1 text-xs text-muted-foreground">
+          <div className="space-y-2 text-xs text-muted-foreground">
             <p>
-              Send it as the header <code>Authorization: Bearer &lt;token&gt;</code>. For example, in Claude
-              Code:
+              Clients send it as the header <code>Authorization: Bearer &lt;token&gt;</code>. Ready-made setup for:
             </p>
-            <code className="block break-all rounded-md bg-muted px-2 py-1">{claudeCodeCommand}</code>
+            <div
+              role="tablist"
+              aria-label="Set up a client"
+              className="inline-flex rounded-md border border-border bg-background p-0.5"
+            >
+              {(Object.keys(CLIENT_LABELS) as ClientKind[]).map((kind) => (
+                <button
+                  key={kind}
+                  type="button"
+                  role="tab"
+                  aria-selected={client === kind}
+                  onClick={() => {
+                    setClient(kind);
+                    setSnippetCopied(false);
+                  }}
+                  className={cn(
+                    "rounded px-2 py-1 text-xs font-medium",
+                    client === kind ? "bg-muted text-foreground" : "text-muted-foreground hover:text-foreground",
+                  )}
+                >
+                  {CLIENT_LABELS[kind]}
+                </button>
+              ))}
+            </div>
+
+            {client === "claude-desktop" ? (
+              <p>
+                In Claude Desktop, open <strong>Settings → Developer → Edit Config</strong>. If the file is empty,
+                paste this as it is; otherwise add the <code>&quot;wishlist&quot;</code> entry to its{" "}
+                <code>mcpServers</code>. Then quit Claude Desktop completely and start it again. Needs Node.js 18 or
+                newer on this computer.
+              </p>
+            ) : (
+              <p>Run this in a terminal:</p>
+            )}
+
+            <div className="relative">
+              <pre className="max-h-64 overflow-auto whitespace-pre-wrap break-all rounded-md bg-muted px-2 py-1 pr-8 text-foreground">
+                {snippet}
+              </pre>
+              <button
+                type="button"
+                onClick={async () => setSnippetCopied(snippet ? await copyToClipboard(snippet) : false)}
+                className="absolute top-1 right-1 rounded-md p-1 text-muted-foreground hover:bg-background hover:text-foreground"
+                aria-label={`Copy ${CLIENT_LABELS[client]} setup`}
+                title={`Copy ${CLIENT_LABELS[client]} setup`}
+              >
+                <Copy className="size-4" />
+              </button>
+            </div>
+            {snippetCopied ? <p className="text-emerald-700 dark:text-emerald-400">Copied.</p> : null}
+
+            {mcpUrl ? null : (
+              <p>
+                Replace <code>&lt;mcp-url&gt;</code> with the service&apos;s address, for example{" "}
+                <code>http://localhost:3100/mcp</code> through an SSH tunnel to the server.
+              </p>
+            )}
+            {client === "claude-desktop" ? (
+              <p>
+                With a public HTTPS address you can instead use <strong>Settings → Connectors → Add custom
+                connector</strong>, with the request header <code>Authorization</code> set to{" "}
+                <code>Bearer</code> followed by a space and your token.
+              </p>
+            ) : null}
           </div>
           <Button type="button" variant="outline" size="sm" onClick={() => setNewToken(null)}>
             Done
