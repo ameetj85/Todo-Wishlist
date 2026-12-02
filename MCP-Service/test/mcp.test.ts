@@ -51,7 +51,9 @@ before(async () => {
   process.env.URL_SCRAPER_API_URL = scraper.url;
   process.env.SCRAPER_JWT_SECRET = SCRAPER_SECRET;
   process.env.SCRAPER_CLIENT_ID = "mcp-service";
-  process.env.MCP_RATE_LIMIT_PER_MIN = "1000";
+  process.env.MCP_RATE_LIMIT_PER_MIN = "100000";
+  process.env.MCP_ANON_RATE_LIMIT_PER_MIN = "100000";
+  process.env.MCP_IP_RATE_LIMIT_PER_MIN = "100000";
 
   ({ clearAuthCache } = await import("../src/lib/auth"));
   const route = await import("../app/mcp/route");
@@ -87,7 +89,17 @@ describe("auth", () => {
     }
   });
 
-  test("anonymous callers are refused by every protected tool, and nothing changes", async () => {
+  test("anonymous callers are only shown the public tools", async () => {
+    const anon = await connect();
+    try {
+      const names = (await anon.listTools()).tools.map((t) => t.name).sort();
+      assert.deepEqual(names, ["get-wishlist", "get-wishlist-item", "get-wishlist-unpurchased"]);
+    } finally {
+      await anon.close();
+    }
+  });
+
+  test("anonymous callers can't run protected tools by name either, and nothing changes", async () => {
     const anon = await connect();
     try {
       const items = JSON.stringify(state.items);
@@ -104,9 +116,13 @@ describe("auth", () => {
         ["update-todo", { todoId: 1, name: "x" }],
         ["delete-todo", { todoId: 1 }],
       ] as const) {
-        const res = await call(name, args, anon);
+        // A direct tools/call, as a client that ignores the tool list would send it.
+        const res = await anon.callTool({ name, arguments: args }).then(
+          (r) => ({ isError: !!r.isError, text: JSON.stringify(r.content) }),
+          (e: Error) => ({ isError: true, text: e.message }),
+        );
         assert.ok(res.isError, `${name} should be refused`);
-        assert.match(res.text, /needs sign-in/, name);
+        assert.match(res.text, /not found|unknown tool|needs sign-in/i, `${name}: ${res.text}`);
       }
       assert.equal(JSON.stringify(state.items), items);
       assert.equal(JSON.stringify(state.todos), todos);
@@ -337,6 +353,122 @@ describe("rate limiting", () => {
   });
 });
 
+describe("rate limits for /mcp", () => {
+  function req(headers: Record<string, string>) {
+    return new Request("http://x/mcp", { method: "POST", headers });
+  }
+
+  test("anonymous callers get the stricter per-IP limit; signed-in callers their own per-token limit", async () => {
+    const { createMcpRateLimits } = await import("../src/lib/rateLimit");
+    const saved = { ...process.env };
+    process.env.MCP_ANON_RATE_LIMIT_PER_MIN = "2";
+    process.env.MCP_RATE_LIMIT_PER_MIN = "3";
+    process.env.MCP_IP_RATE_LIMIT_PER_MIN = "100";
+    try {
+      const limits = createMcpRateLimits();
+      const anon = { "x-forwarded-for": "203.0.113.7" };
+      assert.equal(limits.check(req(anon)), undefined);
+      assert.equal(limits.check(req(anon)), undefined);
+      assert.equal(limits.check(req(anon))?.status, 429, "third anonymous request is over the limit of 2");
+
+      // The same IP with a token is counted separately, against the higher limit.
+      const signed = { ...anon, authorization: "Bearer someone" };
+      for (let i = 0; i < 3; i++) assert.equal(limits.check(req(signed)), undefined);
+      assert.equal(limits.check(req(signed))?.status, 429);
+    } finally {
+      process.env = saved;
+    }
+  });
+
+  test("rotating made-up tokens can't get past the per-IP ceiling", async () => {
+    const { createMcpRateLimits } = await import("../src/lib/rateLimit");
+    const saved = { ...process.env };
+    process.env.MCP_IP_RATE_LIMIT_PER_MIN = "5";
+    process.env.MCP_RATE_LIMIT_PER_MIN = "100";
+    try {
+      const limits = createMcpRateLimits();
+      const results = Array.from({ length: 6 }, (_, i) =>
+        limits.check(req({ "x-forwarded-for": "198.51.100.9", authorization: `Bearer fake-${i}` })),
+      );
+      assert.deepEqual(results.slice(0, 5), [undefined, undefined, undefined, undefined, undefined]);
+      assert.equal(results[5]?.status, 429);
+    } finally {
+      process.env = saved;
+    }
+  });
+});
+
+describe("tool-call log", () => {
+  async function captureLogs(fn: () => Promise<unknown>) {
+    const lines: string[] = [];
+    const original = console.log;
+    console.log = (...args: unknown[]) => {
+      if (String(args[0]).startsWith("[tool]")) lines.push(args.join(" "));
+      else original(...args);
+    };
+    try {
+      await fn();
+    } finally {
+      console.log = original;
+    }
+    return lines;
+  }
+
+  test("logs one line per call with the tool, route, user and outcome", async () => {
+    const lines = await captureLogs(() => call("get-todos"));
+    assert.equal(lines.length, 1);
+    assert.match(lines[0], /^\[tool\] get-todos via=mcp user=u1 ok ms=\d+$/);
+  });
+
+  test("anonymous calls are logged as anonymous, and emails in errors are masked", async () => {
+    const anon = await connect();
+    try {
+      const lines = await captureLogs(() => call("get-wishlist", { email: "nobody@example.com" }, anon));
+      assert.equal(lines.length, 1);
+      assert.match(lines[0], /^\[tool\] get-wishlist via=mcp user=anonymous error="No wishlist found for <email>\." ms=\d+$/);
+      assert.ok(!lines[0].includes("nobody@example.com"));
+    } finally {
+      await anon.close();
+    }
+  });
+
+  test("LOG_TOOL_CALLS=false turns it off", async () => {
+    process.env.LOG_TOOL_CALLS = "false";
+    try {
+      assert.deepEqual(await captureLogs(() => call("get-todos")), []);
+    } finally {
+      delete process.env.LOG_TOOL_CALLS;
+    }
+  });
+});
+
+describe("smoke test script", () => {
+  test("passes against a healthy service, including the write checks", async () => {
+    const { runSmoke } = await import("../src/smoke");
+    const lines: string[] = [];
+    const todosBefore = state.todos.length;
+    const result = await runSmoke({
+      mcpUrl,
+      email: OWNER_EMAIL,
+      token: VALID_PAT,
+      write: true,
+      log: (line) => lines.push(line),
+    });
+    assert.equal(result.failed, 0, lines.join("\n"));
+    assert.equal(result.skipped.length, 0, lines.join("\n"));
+    assert.ok(result.passed >= 10, lines.join("\n"));
+    assert.equal(state.todos.length, todosBefore, "the write check cleans up after itself");
+  });
+
+  test("reports failures instead of throwing", async () => {
+    const { runSmoke } = await import("../src/smoke");
+    const lines: string[] = [];
+    const result = await runSmoke({ mcpUrl, token: "wrong-token", log: (line) => lines.push(line) });
+    assert.ok(result.failed > 0);
+    assert.ok(lines.some((l) => l.includes("FAIL  signed-in client connects")), lines.join("\n"));
+  });
+});
+
 describe("chat tools", () => {
   test("write and destructive tools need approval; read tools don't", async () => {
     const { chatToolApproval } = await import("../src/chat/tools");
@@ -351,7 +483,7 @@ describe("chat tools", () => {
 
   test("chat tools call the API directly with the bound token", async () => {
     const { buildChatTools } = await import("../src/chat/tools");
-    const tools = buildChatTools(VALID_TOKEN);
+    const tools = buildChatTools(VALID_TOKEN, "u1");
     const result = (await tools["get-wishlist-item"].execute!({ email: OWNER_EMAIL, itemId: 1 } as never, EXEC_OPTS)) as {
       item: { title: string };
     };

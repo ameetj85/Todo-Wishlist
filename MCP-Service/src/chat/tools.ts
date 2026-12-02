@@ -6,14 +6,14 @@ import { allTools, invokeTool } from "../tools";
  * endpoint, which runs in the same process and so doesn't need an HTTP hop.
  * The caller's token is bound in a closure; the model never sees it.
  */
-export function buildChatTools(token: string): ToolSet {
+export function buildChatTools(token: string, userId: string): ToolSet {
   return Object.fromEntries(
     allTools().map((def) => [
       def.name,
       tool({
         description: def.description,
         inputSchema: def.input,
-        execute: (input: unknown) => invokeTool(def, input, token),
+        execute: (input: unknown) => invokeTool(def, input, { token, userId, via: "chat" }),
       }),
     ]),
   );

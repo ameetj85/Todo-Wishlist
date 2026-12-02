@@ -43,7 +43,7 @@ const userAsks = [{ id: "1", role: "user" as const, parts: [{ type: "text" as co
 test("a read tool runs without approval", async () => {
   const { streamChat } = await import("../src/chat/stream");
   const model = modelCalling("get-wishlist", { email: OWNER_EMAIL });
-  const result = await streamChat({ model, token: VALID_TOKEN, userEmail: OWNER_EMAIL, messages: userAsks });
+  const result = await streamChat({ model, token: VALID_TOKEN, userId: "u1", userEmail: OWNER_EMAIL, messages: userAsks });
   const steps = await result.steps;
   const toolResult = steps[0].content.find((p) => p.type === "tool-result");
   assert.ok(toolResult, "get-wishlist should have executed");
@@ -58,6 +58,7 @@ test("a write tool pauses for approval and does not run", async () => {
   const result = await streamChat({
     model: modelCalling("add-wishlist-item", { title: "Sneaky item" }),
     token: VALID_TOKEN,
+    userId: "u1",
     userEmail: OWNER_EMAIL,
     messages: userAsks,
   });

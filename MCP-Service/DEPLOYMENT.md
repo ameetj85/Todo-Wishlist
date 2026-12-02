@@ -40,8 +40,11 @@ All settings live in `MCP-Service/.env.local` on the VPS. Git ignores this file,
 | `SCRAPER_JWT_SECRET` | For `add-item-from-url` | The secret the scraper verifies tokens with (the same value as Auth-FrontEnd's `JWT_SECRET`). |
 | `SCRAPER_CLIENT_ID` | For `add-item-from-url` | A client id the scraper accepts. |
 | `AUTH_CACHE_TTL_MS` | No | How long a checked token (session or access token) is remembered. Default `60000` (60s); `0` turns it off. |
-| `MCP_RATE_LIMIT_PER_MIN` | No | Requests per minute per caller on `/mcp`. Default `120`. |
-| `CHAT_RATE_LIMIT_PER_MIN` | No | Requests per minute per caller on `/api/chat`. Default `20`. |
+| `MCP_RATE_LIMIT_PER_MIN` | No | `/mcp` requests per minute per token, for signed-in callers. Default `120`. |
+| `MCP_ANON_RATE_LIMIT_PER_MIN` | No | `/mcp` requests per minute per IP, for anonymous callers. Default `30`. |
+| `MCP_IP_RATE_LIMIT_PER_MIN` | No | Ceiling on every `/mcp` request, per IP. Default `300`. |
+| `CHAT_RATE_LIMIT_PER_MIN` | No | `/api/chat` requests per minute per token. Default `20`. |
+| `LOG_TOOL_CALLS` | No | One log line per tool call (`[tool] …`). Default on; `false` turns it off. |
 
 `add-item-from-url` only appears in the tool list when all three scraper variables are set. Leave them empty to turn it off.
 
@@ -98,7 +101,7 @@ Run one instance only. Don't use pm2 cluster mode (`-i`). The rate limits and th
 
 ```bash
 pm2 status mcp-service                  # status should be "online"
-pm2 logs mcp-service --lines 30         # look for "Ready" and no errors
+pm2 logs mcp-service --lines 30         # look for "Ready" and no errors; each tool call adds a "[tool] …" line
 curl -i -X POST http://127.0.0.1:3100/mcp
 ```
 
@@ -116,8 +119,8 @@ npx @modelcontextprotocol/inspector
 
 In the Inspector, choose **Streamable HTTP** with URL `http://localhost:3100/mcp`.
 
-1. **Without any header:** List Tools should show all 13 tools (12 if the scraper variables aren't set). `get-wishlist` with your `email` should return your list. So should `get-wishlist` with a `shareLink` from the wishlist page's Create Link button. Any other tool should say it needs sign-in.
-2. **With a personal access token:** in the app, open the profile menu, then **Access Tokens**, and create one (e.g. "VPS check", 7 days). Add the header `Authorization: Bearer tw_pat_…`. `get-todos` should now return your todos. Revoke the token afterwards if it was only for this check.
+1. **Without any header:** List Tools should show only the 3 public tools: `get-wishlist`, `get-wishlist-item` and `get-wishlist-unpurchased`. `get-wishlist` with your `email` should return your list. So should `get-wishlist` with a `shareLink` from the wishlist page's Create Link button.
+2. **With a personal access token:** in the app, open the profile menu, then **Access Tokens**, and create one (e.g. "VPS check", 7 days). Add the header `Authorization: Bearer tw_pat_…`. List Tools should now show all 13 tools (12 if the scraper variables aren't set), and `get-todos` should return your todos. Revoke the token afterwards if it was only for this check.
 3. **A real client** (optional), still through the tunnel. In Claude Code:
 
    ```bash
@@ -127,6 +130,15 @@ In the Inspector, choose **Streamable HTTP** with URL `http://localhost:3100/mcp
    Then ask it "what's on my wishlist?". Remove it again with `claude mcp remove wishlist`.
 
 A session token (from a login request, or your browser's storage for the app) also works in place of an access token, but expires after 24 hours (Auth-REST-API's `SESSION_EXPIRY_HOURS`).
+
+**The quickest full check: the smoke test**, on the VPS. It runs the checks above (anonymous, signed-in and, with `SMOKE_WRITE=1`, a todo it creates and deletes again) and prints one line per check:
+
+```bash
+cd <repo root>/MCP-Service
+SMOKE_EMAIL=you@example.com SMOKE_TOKEN=tw_pat_... SMOKE_WRITE=1 npm run smoke
+```
+
+It ends with `PASSED` or `FAILED` and exits with code 1 on any failure. It defaults to `http://127.0.0.1:3100/mcp`; set `SMOKE_MCP_URL` for another address. Use a short-lived access token, and revoke it afterwards if you made it just for this.
 
 **Chat works** (only if `ANTHROPIC_API_KEY` is set), from the VPS, with an access token or a session token:
 
@@ -210,7 +222,7 @@ curl -s -H "Authorization: Bearer tw_pat_..." http://127.0.0.1:<api port>/api/au
 curl -s -H "Authorization: Bearer tw_pat_..." http://127.0.0.1:<api port>/api/auth/sessions
 ```
 
-Then repeat [Check it works](#3-check-it-works) for MCP-Service.
+Then run the smoke test from [Check it works](#3-check-it-works) for MCP-Service.
 
 **To undo** the access tokens release: put the backup file back in place while the API is stopped, then roll each app back to the previous commit. Leaving the extra table in place is also harmless; older code ignores it.
 
@@ -240,7 +252,7 @@ By default nothing outside the VPS can reach the service. Hosted chat clients (a
 - **Anyone on the internet can read any user's wishlist by email** through the three public tools. They can already do this through the app's public wishlist page, but an MCP endpoint makes it easy to automate. Share links work too, but can't be guessed.
 - **Everything else still needs a valid token,** a personal access token or a session token. That includes todos and every tool that changes data. Access tokens can't reach account or admin routes.
 - **Which clients can sign in:** clients that can send a header (Claude Code, Claude Desktop through `mcp-remote`) use an access token; see the README's "Connecting a client" section. Clients that only take a URL connect anonymously and get the three public tools.
-- **Rate limits apply per caller,** but only within this one process.
+- **Rate limits** are 30 requests a minute per IP for anonymous callers and 120 per token for signed-in callers, with a 300-per-IP ceiling on everything. They are kept in this one process only.
 
 **Use a separate subdomain** such as `mcp.your-domain`, and expose only `/mcp`. Don't add these paths under the frontend's domain: the frontend has its own `/api/...` routes, and `/api/chat` would clash with them. Leave `/api/chat` unexposed until a frontend chat panel needs it.
 
@@ -255,7 +267,7 @@ server {
         proxy_http_version 1.1;
 
         proxy_set_header Host $host;
-        proxy_set_header X-Forwarded-For $remote_addr;   # the rate limiter uses this for anonymous callers
+        proxy_set_header X-Forwarded-For $remote_addr;   # the per-IP rate limits use this
         proxy_set_header X-Forwarded-Proto $scheme;
         proxy_set_header Authorization $http_authorization;
 
@@ -283,13 +295,13 @@ sudo certbot --nginx -d mcp.your-domain    # adds the HTTPS listener and the red
 
 Point the subdomain's DNS A record at the VPS before running certbot. The MCP URL for clients is then `https://mcp.your-domain/mcp`.
 
-The rate limiter reads `X-Forwarded-For`, which `$remote_addr` above sets from the real client address. Set it this way, not with `$proxy_add_x_forwarded_for`: that appends to whatever the client sent, so a caller could fake their IP and dodge the limit.
+The per-IP rate limits read `X-Forwarded-For`, which `$remote_addr` above sets from the real client address. Set it this way, not with `$proxy_add_x_forwarded_for`: that appends to whatever the client sent, so a caller could fake their IP and dodge the limit.
 
 ---
 
 ## 7. Troubleshooting
 
-Start with `pm2 logs mcp-service`; errors go to the separate error log (`pm2 logs mcp-service --err`).
+Start with `pm2 logs mcp-service`. Each tool call logs a line like `[tool] get-todos via=mcp user=<id> ok ms=12`, or `error="…"` with the reason, so you can see who called what and why it failed. Other errors go to the separate error log (`pm2 logs mcp-service --err`). For a full check, run the smoke test (see [Check it works](#3-check-it-works)).
 
 | Symptom | Likely cause | Fix |
 |---|---|---|
@@ -301,7 +313,9 @@ Start with `pm2 logs mcp-service`; errors go to the separate error log (`pm2 log
 | `add-item-from-url` is missing from the tool list | One of the three scraper variables is empty | Set all three, then `pm2 restart mcp-service`. |
 | `add-item-from-url` says the site blocked the lookup | The store served a bot-check page to the scraper | Add the item by hand with `add-wishlist-item`. |
 | `/api/chat` fails straight away | `ANTHROPIC_API_KEY` missing or wrong | Set it in `.env.local` and restart. |
-| 429 "Too many requests" | Over the per-minute limit | Wait for the `Retry-After` seconds, or raise the limit in `.env.local`. |
+| 429 "Too many requests" | Over a per-minute limit: 30 per IP without a token, 120 per token, 300 per IP overall | Wait for the `Retry-After` seconds, or raise `MCP_ANON_RATE_LIMIT_PER_MIN`, `MCP_RATE_LIMIT_PER_MIN` or `MCP_IP_RATE_LIMIT_PER_MIN` in `.env.local`. Without nginx in front, every anonymous caller shares one bucket. |
+| A client sees only 3 tools | It is connecting without a token, so only the public tools are listed | Expected. Add `Authorization: Bearer tw_pat_…` to see the rest. A client that sends a bad token gets a 401 instead. |
+| No `[tool]` lines in the log | `LOG_TOOL_CALLS=false` in `.env.local`, or no tool has been called yet | Remove the setting and restart. Connecting and listing tools alone doesn't log. |
 | Code changes don't seem to apply | The build or restart didn't happen | See [Deploying updates](#4-deploying-updates): check the commit and `.next/BUILD_ID`. |
 | A logged-out session or revoked access token still connects for a short while | Token checks are cached for 60s | Expected: the connection succeeds, but tool calls fail at once because each call is checked again by Auth-REST-API. Lower or disable the cache with `AUTH_CACHE_TTL_MS`. |
 | An access token gets 403 "cannot be used here" | It was sent to an account route (tokens, sessions, password, admin) | By design: access tokens only reach wishlist, todo and `/me` data. Sign in for account changes. |

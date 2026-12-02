@@ -1,4 +1,5 @@
 import type { z } from "zod";
+import { logToolCall } from "../lib/log";
 
 /**
  * - read:        no side effects; runs without asking.
@@ -42,9 +43,31 @@ export class SignInRequiredError extends Error {
   }
 }
 
-/** Runs a tool, enforcing its auth rule. `token` is undefined for anonymous callers. */
-export function invokeTool(def: ToolDef, input: unknown, token: string | undefined): Promise<unknown> {
-  if (def.auth === "public") return def.run(input as never);
-  if (!token) return Promise.reject(new SignInRequiredError(def.name));
-  return def.run(input as never, token);
+/** Who is calling a tool, and through which route. Both ids are undefined for anonymous callers. */
+export interface ToolCaller {
+  token: string | undefined;
+  userId: string | undefined;
+  via: "mcp" | "chat";
+}
+
+/** Runs a tool, enforcing its auth rule, and logs the call (src/lib/log.ts). */
+export async function invokeTool(def: ToolDef, input: unknown, caller: ToolCaller): Promise<unknown> {
+  const started = Date.now();
+  const log = (error?: unknown) =>
+    logToolCall({ tool: def.name, via: caller.via, userId: caller.userId, ms: Date.now() - started, error });
+
+  try {
+    let result: unknown;
+    if (def.auth === "public") {
+      result = await def.run(input as never);
+    } else {
+      if (!caller.token) throw new SignInRequiredError(def.name);
+      result = await def.run(input as never, caller.token);
+    }
+    log();
+    return result;
+  } catch (error) {
+    log(error);
+    throw error;
+  }
 }
