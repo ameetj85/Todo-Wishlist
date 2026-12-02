@@ -124,6 +124,7 @@ Notes:
   ```bash
   ssh -N -L 3100:127.0.0.1:3100 <user>@<vps>
   ```
+- **MCP-Service running on this computer** (`npm run dev` or `npm start` in `MCP-Service`): no tunnel is needed, because it's already at `http://localhost:3100/mcp`.
 
 **3. Open the config file:** in Claude Desktop, **Settings → Developer → Edit Config**. It opens or creates `claude_desktop_config.json`:
 - **macOS:** `~/Library/Application Support/Claude/claude_desktop_config.json`
@@ -147,6 +148,7 @@ Notes:
 - **The token sits in this file,** so treat the file as a secret. Revoke the token on the Access Tokens page if the computer is lost.
 - **Anonymously,** with the public tools only: drop `--header`, its value and `env`.
 - **For the public route,** replace the URL with `https://mcp.your-domain/mcp`.
+- **If the config copied from the Access Tokens page contains `<mcp-url>`,** replace it with the address from step 2, e.g. `http://localhost:3100/mcp`. The page fills in the real address only when `MCP_PUBLIC_URL` is set in the frontend's `.env`.
 
 **5. Quit and restart Claude Desktop** completely: on Windows, quit from the tray icon too. It only reads the file at start-up.
 
