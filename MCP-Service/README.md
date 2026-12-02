@@ -70,7 +70,7 @@ Personal access tokens only reach wishlist, todo and `/me` data. Auth-REST-API r
 
 ### Connecting a client with a personal access token
 
-Create a token on the app's Access Tokens page, then:
+Create a token on the app's Access Tokens page. Right after you create it, the page shows a ready-made Claude Desktop config and Claude Code command with the token filled in. Then:
 
 - **Claude Code:**
 
@@ -78,23 +78,105 @@ Create a token on the app's Access Tokens page, then:
   claude mcp add --transport http wishlist https://<mcp-host>/mcp --header "Authorization: Bearer tw_pat_..."
   ```
 
-- **Clients that only launch local (stdio) servers**, such as Claude Desktop's config file, use [`mcp-remote`](https://www.npmjs.com/package/mcp-remote):
+- **Claude Desktop:** see [Connecting Claude Desktop](#connecting-claude-desktop) below.
 
-  ```json
-  {
-    "mcpServers": {
-      "wishlist": {
-        "command": "npx",
-        "args": ["mcp-remote", "https://<mcp-host>/mcp", "--header", "Authorization:${AUTH_HEADER}"],
-        "env": { "AUTH_HEADER": "Bearer tw_pat_..." }
-      }
-    }
-  }
-  ```
-
-  The space-free `Authorization:${AUTH_HEADER}` form is deliberate: some clients split arguments on spaces.
+- **Other clients that only launch local (stdio) servers** use [`mcp-remote`](https://www.npmjs.com/package/mcp-remote) as a bridge, configured as in [Option B](#option-b-config-file-and-mcp-remote) below.
 
 - **Clients that only take a URL** (no headers) connect anonymously and get the four public tools.
+
+## Connecting Claude Desktop
+
+Claude Desktop can reach MCP-Service in two ways:
+
+| | Option A: custom connector | Option B: config file and `mcp-remote` |
+|---|---|---|
+| Set up in | Settings → Connectors | `claude_desktop_config.json` |
+| Who connects to MCP-Service | Anthropic's servers | Your computer, through `mcp-remote` |
+| Address needed | Public HTTPS only ([DEPLOYMENT.md section 6](DEPLOYMENT.md#6-making-it-reachable-from-outside-optional)) | Public HTTPS, or `http://localhost:3100/mcp` through an SSH tunnel |
+| Needs Node.js on your computer | No | Yes, 18 or newer |
+| Sign-in | A request header (beta in Claude Desktop) | A header set in the config file |
+
+**Use Option B while the service is only on the VPS's localhost**, which is how it's deployed by default. Option A needs the public route first.
+
+Both need a **personal access token** for anything beyond the four public tools. Create one in the app: profile menu → **Access Tokens**, named for this computer (e.g. "Claude Desktop on my laptop"). Copy it when it's shown; it isn't shown again.
+
+### Option A: custom connector
+
+1. Make MCP-Service reachable at a public HTTPS address ([DEPLOYMENT.md section 6](DEPLOYMENT.md#6-making-it-reachable-from-outside-optional)), e.g. `https://mcp.your-domain/mcp`.
+2. In Claude Desktop, open **Settings → Connectors → Add custom connector**. Give it a name (e.g. "Wishlist") and that URL.
+3. Under **Request headers**, add `Authorization` with the value `Bearer tw_pat_…`. Include the word `Bearer` and the space. Leave the headers out to connect anonymously, with the four public tools only.
+4. Save it. Then, in a chat, turn the connector on from the tools menu.
+
+Notes:
+- **Request headers are a beta feature.** Anthropic reviews custom header names before Claude sends them, and some Claude Desktop versions or organisation-managed setups don't show the section. If it's missing, use Option B.
+- **Anonymous connectors share one rate limit.** Requests come from Anthropic's servers, so every anonymous connector shares the per-IP limit (`MCP_ANON_RATE_LIMIT_PER_MIN`). With a token, each user has their own per-token limit.
+
+### Option B: config file and `mcp-remote`
+
+`mcp-remote` runs on your computer, started by Claude Desktop through `npx`. It turns Claude Desktop's local connection into HTTP requests to MCP-Service, adding the `Authorization` header.
+
+**1. Check Node.js** (18 or newer) in a terminal: `node -v`. Claude Desktop uses the system's Node, so install it from nodejs.org if the command isn't found.
+
+**2. Make the service reachable from your computer.** Either:
+- **Public route:** use `https://mcp.your-domain/mcp`.
+- **SSH tunnel:** keep this running in a terminal while you use Claude Desktop, and use `http://localhost:3100/mcp`.
+
+  ```bash
+  ssh -N -L 3100:127.0.0.1:3100 <user>@<vps>
+  ```
+
+**3. Open the config file:** in Claude Desktop, **Settings → Developer → Edit Config**. It opens or creates `claude_desktop_config.json`:
+- **macOS:** `~/Library/Application Support/Claude/claude_desktop_config.json`
+- **Windows:** `%APPDATA%\Claude\claude_desktop_config.json`. Microsoft Store installs read a copy under `%LOCALAPPDATA%\Packages\Claude_…\LocalCache\Roaming\Claude\` instead. If your edits have no effect, edit that one.
+
+**4. Add the server** inside `mcpServers`. Keep any servers already there, separated by commas. The app's Access Tokens page shows this entry with your new token filled in (choose **Claude Desktop** there). With a token:
+
+```json
+{
+  "mcpServers": {
+    "wishlist": {
+      "command": "npx",
+      "args": ["-y", "mcp-remote", "http://localhost:3100/mcp", "--header", "Authorization:${AUTH_HEADER}"],
+      "env": { "AUTH_HEADER": "Bearer tw_pat_..." }
+    }
+  }
+}
+```
+
+- **The header is written without a space** after `Authorization:` on purpose: Claude Desktop on Windows doesn't escape spaces in arguments. The space belongs in `AUTH_HEADER`'s value (`Bearer tw_pat_…`).
+- **The token sits in this file,** so treat the file as a secret. Revoke the token on the Access Tokens page if the computer is lost.
+- **Anonymously,** with the public tools only: drop `--header`, its value and `env`.
+- **For the public route,** replace the URL with `https://mcp.your-domain/mcp`.
+
+**5. Quit and restart Claude Desktop** completely: on Windows, quit from the tray icon too. It only reads the file at start-up.
+
+### Check it works
+
+- **The tools menu** in a chat lists the "wishlist" server's tools: **14** with a token (13 if the scraper isn't configured), **4** without.
+- **Try:**
+  - "What's on owner@example.com's wishlist?"
+  - "Which of my todos are due today or overdue?"
+  - "Add 'Buy batteries' to my todos under Errands."
+- **Approvals:** Claude Desktop asks before running tools you haven't allowed yet. Tools marked destructive, like `delete-wishlist-item` and `delete-todo`, are labelled as such.
+- **On the server,** `pm2 logs mcp-service` shows a `[tool] … user=<your id>` line for each call. With no token, it shows `user=anonymous`.
+
+### When it doesn't work
+
+| Symptom | Likely cause | Fix |
+|---|---|---|
+| The server doesn't appear at all | The config file has a JSON error, or Claude Desktop wasn't fully restarted | Check the commas and braces, then quit from the tray (Windows) or menu (macOS) and restart. On a Store install, check you edited the file under `%LOCALAPPDATA%\Packages\…`. |
+| "spawn npx ENOENT", or the server fails at once | Node.js isn't installed, or isn't on the system path Claude Desktop sees | Install Node.js 18+ from nodejs.org and restart Claude Desktop. |
+| Only 4 tools, or "needs sign-in" | No token reached the server | Check the `--header` and `env` lines. For Option A, check the request header was saved. |
+| Errors mentioning 401 | The token is wrong, expired or revoked, or the password was changed | Create a new token and update the config or connector. |
+| Connection refused or timeouts | The SSH tunnel isn't running, or the public route isn't set up | Start the tunnel, or check the URL in a browser. |
+| 429 "Too many requests" | Over a rate limit | Wait a minute. For anonymous connectors (Option A) the limit is shared. |
+
+**Logs:**
+- **Claude Desktop** writes `mcp.log` (connections) and `mcp-server-wishlist.log` (output from `mcp-remote`) to:
+  - macOS: `~/Library/Logs/Claude/`
+  - Windows: `%APPDATA%\Claude\logs\`
+- **More detail from `mcp-remote`:** add `"--debug"` to `args`.
+- **Server side:** `pm2 logs mcp-service` on the VPS.
 
 ### Rate limits
 

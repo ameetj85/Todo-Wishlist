@@ -133,6 +133,8 @@ In the Inspector, choose **Streamable HTTP** with URL `http://localhost:3100/mcp
 
    Then ask it "what's on my wishlist?". Remove it again with `claude mcp remove wishlist`.
 
+   For **Claude Desktop**, use Option B in the README's [Connecting Claude Desktop](README.md#connecting-claude-desktop) with `http://localhost:3100/mcp`, while this tunnel is open.
+
 A session token (from a login request, or your browser's storage for the app) also works in place of an access token, but expires after 24 hours (Auth-REST-API's `SESSION_EXPIRY_HOURS`).
 
 **The quickest full check: the smoke test**, on the VPS. It runs the checks above (anonymous, signed-in and, with `SMOKE_WRITE=1`, a todo it creates and deletes again, plus a purchased flag it flips through the share link and restores) and prints one line per check:
@@ -232,7 +234,7 @@ node -e 'const D=require("better-sqlite3");for(const f of process.argv.slice(1))
 
 For the access tokens release, `access_tokens=0` appears in the live database's line and not in the backup's.
 
-**3. Update the frontend.** Its usual deploy: `npm ci`, `npm run build`, `pm2 restart smashing`, then hard-refresh open tabs. Optionally, add `MCP_PUBLIC_URL=https://<mcp-host>/mcp` to the frontend's `.env`. The Access Tokens page then shows a ready-to-paste Claude Code command; without it, the command has a `<mcp-url>` placeholder.
+**3. Update the frontend.** Its usual deploy: `npm ci`, `npm run build`, `pm2 restart smashing`, then hard-refresh open tabs. Optionally, add `MCP_PUBLIC_URL=https://<mcp-host>/mcp` to the frontend's `.env`. The Access Tokens page then fills that address into the ready-made Claude Desktop config and Claude Code command it shows after a token is created. Without it, they show a `<mcp-url>` placeholder.
 
 **4. Update MCP-Service** as in the steps above.
 
@@ -262,28 +264,51 @@ Leaving the extra table in place instead is also harmless; older code ignores it
 
 ### Release history
 
-Every merged release that touches MCP-Service, oldest first. A release's "Path" is what deploying it needs. When deploying several at once, follow the most demanding path among them.
+Every merged pull request in the repository, oldest first, and what deploying it needs. When deploying several at once, do all their steps, in the multi-app order: **API, then frontend, then MCP-Service**.
 
-| PR | Release | Apps changed | Database change | Path | New settings |
-|---|---|---|---|---|---|
-| #9 | MCP-Service: MCP server with wishlist tools, `/api/chat` | MCP-Service | No | [First deploy](#2-first-deploy) | All of `.env.local` (first deploy) |
-| #10 | Deployment guide | none (docs) | No | Nothing to deploy | none |
-| #11 | Personal access tokens, share-link lookups, `update-todo` and `delete-todo` | Auth-REST-API, frontend, MCP-Service | **Yes:** `access_tokens` table | [Multi-app release](#releases-that-change-auth-rest-api-or-the-frontend) with `npm run db:init` | Optional: `MCP_PUBLIC_URL` in the frontend's `.env` |
-| #12 | Deployment guide for access tokens | none (docs) | No | Nothing to deploy | none |
-| #13 | Anonymous callers see only public tools, stricter anonymous limits, tool-call log, `npm run smoke` | MCP-Service | No | [Deploying updates](#4-deploying-updates) | Optional, with defaults: `MCP_ANON_RATE_LIMIT_PER_MIN`, `MCP_IP_RATE_LIMIT_PER_MIN`, `LOG_TOOL_CALLS` |
-| #14 | Deployment guide: release history and VPS catch-up path | none (docs) | No | Nothing to deploy | none |
-| #15 | `mark-wishlist-item-purchased`: gift-givers mark items bought without signing in | MCP-Service | No | [Deploying updates](#4-deploying-updates) | none |
+| PR | Merged | Merge commit | Release | Apps changed | Database change | Deploy steps | Settings |
+|---|---|---|---|---|---|---|---|
+| #1 | 2026-10-20 | `f0cbfdb` | Extract item name, price and image from a product URL | Frontend | No | Frontend deploy | none |
+| #2 | 2026-10-20 | `6f6387a` | Fetch bot-blocked product pages through ScraperAPI | Frontend | No | Frontend deploy | Optional: `SCRAPER_API_KEY` in the frontend's `.env` |
+| #3 | 2026-10-20 | `d5e71c8` | Re-fetch region-restricted pages as a US visitor; `[extract]` log line | Frontend | No | Frontend deploy | none |
+| #4 | 2026-10-20 | `71aa54e` | Treat tiny pages without product images as bot-check pages | Frontend | No | Frontend deploy | none |
+| #5 | 2026-10-20 | `d9832e3` | Auth-REST-API converted to TypeScript; admin route tests | Auth-REST-API | No | API deploy. `npm ci` now also builds the API. Maintenance scripts moved: a cron job running `node scripts/db-cleanup.js` must become `node dist/scripts/db-cleanup.js` | none |
+| #6 | 2026-11-05 | `08ac909` | Product extraction through the external URL scraper API | Frontend | No | Frontend deploy | Optional, frontend `.env`: `USE_EXTERNAL_SCRAPER_API=true`, `URL_SCRAPER_API_URL`, `CLIENT_ID`, `JWT_SECRET`. Without them, extraction runs in the frontend as before |
+| #7 | 2026-11-11 | `09de095` | Show item description in the wishlist | Frontend | No | Frontend deploy | none |
+| #8 | 2026-11-25 | `a707ef1` | Show item description in the shared wishlist | Frontend | No | Frontend deploy | none |
+| #9 | 2026-12-02 | `ad0467c` | MCP-Service: MCP server with wishlist tools, `/api/chat` | MCP-Service | No | [First deploy](#2-first-deploy) | All of MCP-Service's `.env.local` |
+| #10 | 2026-12-02 | `c7b2918` | MCP-Service deployment guide | none (docs) | No | Nothing to deploy | none |
+| #11 | 2026-12-02 | `a44e176` | Personal access tokens, share-link lookups, `update-todo` and `delete-todo` | Auth-REST-API, frontend, MCP-Service | **Yes:** `access_tokens` table | [Multi-app release](#releases-that-change-auth-rest-api-or-the-frontend), with backup and `npm run db:init` | Optional: `MCP_PUBLIC_URL` in the frontend's `.env` |
+| #12 | 2026-12-02 | `c410c68` | Deployment guide for access tokens | none (docs) | No | Nothing to deploy | none |
+| #13 | 2026-12-02 | `1e8a7ec` | Anonymous callers see only public tools, stricter anonymous limits, tool-call log, `npm run smoke` | MCP-Service | No | [Deploying updates](#4-deploying-updates) | Optional, with defaults: `MCP_ANON_RATE_LIMIT_PER_MIN`, `MCP_IP_RATE_LIMIT_PER_MIN`, `LOG_TOOL_CALLS` |
+| #14 | 2026-12-02 | `ee2f7ab` | Deployment guide: release history and VPS catch-up path | none (docs) | No | Nothing to deploy | none |
+| #15 | 2026-12-02 | `edd5daf` | `mark-wishlist-item-purchased` for gift-givers; safe database backup and restore steps in the docs | MCP-Service (code); docs for Auth-REST-API | No | [Deploying updates](#4-deploying-updates) | none |
+| #16 | 2026-12-02 | see `gh pr view 16` | Access Tokens page shows a ready-made Claude Desktop config as well as the Claude Code command; full release history; Claude Desktop setup guide | Frontend; docs | No | Frontend deploy | Optional: `MCP_PUBLIC_URL` in the frontend's `.env` fills in the address |
 
-When a new release is merged, add a row here.
+- **Frontend deploy:** `npm ci`, `npm run build` and `pm2 restart smashing` in `Auth-FrontEnd`, then hard-refresh open tabs.
+- **API deploy:** `npm ci` and `pm2 restart <api process>` in `Auth-REST-API`.
+
+When a new release is merged, add a row: its number, merge date and merge commit (`gh pr view <n> --json mergeCommit,mergedAt`), what it changes, and its steps and settings.
+
+**Which releases does the VPS have?** On the VPS:
+
+```bash
+cd <repo root>
+git fetch
+git log --oneline --merges --first-parent -1                   # the newest release the VPS has pulled
+git log --oneline --merges --first-parent HEAD..origin/main    # releases merged since, oldest last
+```
+
+Every release listed by the second command still needs deploying; find each in the table above. A release that has been pulled but not rebuilt and restarted isn't really deployed. For MCP-Service, the `.next/BUILD_ID` check in [Deploying updates](#4-deploying-updates) shows this.
 
 ---
 
 ### Bringing the VPS up to date
 
-As of December 2026 none of these releases is on the VPS, so deploying them all at once is a first deploy of MCP-Service combined with the access tokens release. In order:
+As of 2 December 2026, PRs #9 to #15 are not on the VPS. PRs #1 to #4 were confirmed working there on 20 October 2026. For #5 to #8, check with the commands under [Which releases does the VPS have?](#release-history). Bringing it up to date is a first deploy of MCP-Service combined with the access tokens release, and it picks up any of #5 to #8 along the way. In order:
 
-1. **Back up the database**, then **update Auth-REST-API and run `npm run db:init`**: steps 1 and 2 of [Releases that change Auth-REST-API or the frontend](#releases-that-change-auth-rest-api-or-the-frontend).
-2. **Update the frontend** (step 3 there). Sign in and check the profile menu has **Access Tokens**, then create a short-lived token (e.g. "VPS check", 7 days).
+1. **Back up the database**, then **update Auth-REST-API and run `npm run db:init`**: steps 1 and 2 of [Releases that change Auth-REST-API or the frontend](#releases-that-change-auth-rest-api-or-the-frontend). If #5 wasn't deployed yet, also update any cron job that runs the maintenance scripts (see #5 in the table).
+2. **Update the frontend** (step 3 there). This also deploys #6 to #8 if they weren't on the VPS. #6's scraper settings are optional. Sign in and check the profile menu has **Access Tokens**, then create a short-lived token (e.g. "VPS check", 7 days).
 3. **First deploy of MCP-Service:** [First deploy](#2-first-deploy), steps 1 to 4. It's a first deploy, so use `pm2 start ecosystem.config.cjs` and `pm2 save` rather than `pm2 restart`.
 4. **Check everything at once** with the token from step 2:
 
@@ -323,7 +348,8 @@ By default nothing outside the VPS can reach the service. Hosted chat clients (a
 
 - **Anyone on the internet can read any user's wishlist by email**, and mark its items purchased or not, through the four public tools. They can already do both through the app's public wishlist page, but an MCP endpoint makes it easy to automate. Share links work too, but can't be guessed.
 - **Everything else still needs a valid token,** a personal access token or a session token. That includes todos and every other tool that changes data. Access tokens can't reach account or admin routes.
-- **Which clients can sign in:** clients that can send a header (Claude Code, Claude Desktop through `mcp-remote`) use an access token; see the README's "Connecting a client" section. Clients that only take a URL connect anonymously and get the four public tools.
+- **Which clients can sign in:** clients that can send a header use an access token. That includes Claude Code, Claude Desktop's custom connectors (request headers, in beta) and Claude Desktop through `mcp-remote`; see the README's [Connecting Claude Desktop](README.md#connecting-claude-desktop). Clients that only take a URL connect anonymously and get the four public tools.
+- **Hosted connectors share one IP.** Claude Desktop's custom connectors reach the service from Anthropic's servers, so anonymous connector users share one per-IP limit. With a token, each has their own.
 - **Rate limits** are 30 requests a minute per IP for anonymous callers and 120 per token for signed-in callers, with a 300-per-IP ceiling on everything. They are kept in this one process only.
 
 **Use a separate subdomain** such as `mcp.your-domain`, and expose only `/mcp`. Don't add these paths under the frontend's domain: the frontend has its own `/api/...` routes, and `/api/chat` would clash with them. Leave `/api/chat` unexposed until a frontend chat panel needs it.
