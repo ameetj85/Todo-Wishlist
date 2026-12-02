@@ -1,12 +1,12 @@
 import express from 'express';
 import type { Prisma, Todo } from '@prisma/client';
 import { prisma } from '../db/prisma';
-import { requireAuth } from '../middleware/auth';
+import { requireUserAuth } from '../middleware/auth';
 import { toSqliteDateOnly } from '../utils/dates';
 
 const router = express.Router();
 
-router.use(requireAuth);
+router.use(requireUserAuth);
 
 function toTodoResponse(row: Todo) {
   return {

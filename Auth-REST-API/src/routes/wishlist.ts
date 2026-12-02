@@ -2,7 +2,7 @@ import crypto from 'crypto';
 import express, { type Response } from 'express';
 import type { Prisma, WishlistItem } from '@prisma/client';
 import { prisma } from '../db/prisma';
-import { requireAuth } from '../middleware/auth';
+import { requireUserAuth } from '../middleware/auth';
 import { toSqliteDateOnly } from '../utils/dates';
 import config from '../config';
 
@@ -272,7 +272,7 @@ router.patch('/public/by-token/purchased', async (req, res) => {
   return setPublicItemPurchased(res, user, itemId, purchased);
 });
 
-router.use(requireAuth);
+router.use(requireUserAuth);
 
 router.post('/share-link', (req, res) => {
   return res.json({ token: signShareToken(req.user.id) });

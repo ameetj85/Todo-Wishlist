@@ -60,7 +60,7 @@ export async function apiRequest<T>(
   });
 
   if (res.status === 401) {
-    throw new ApiError("Session is invalid or expired. Please sign in again.", 401);
+    throw new ApiError("The session or access token is invalid, expired or revoked. Sign in again or create a new access token.", 401);
   }
 
   const json = (await res.json().catch(() => null)) as (T & { error?: string }) | null;
@@ -75,19 +75,44 @@ export interface PublicWishlist {
   items: WishlistItem[];
 }
 
+export type PublicWishlistLookup = { email: string } | { shareToken: string };
+
 /**
- * Reads a wishlist by its owner's email through Auth-REST-API's public endpoint,
- * the same one the app's public wishlist page uses. No token is sent.
+ * Pulls the token out of a share link. Accepts the full link the app gives out
+ * (https://…/shared-wishlist/<token>) or just the token.
  */
-export async function fetchPublicWishlist(email: string): Promise<PublicWishlist> {
-  const res = await fetch(`${apiBaseUrl()}/api/wishlist/public/by-email?email=${encodeURIComponent(email)}`, {
-    cache: "no-store",
-  });
+export function shareTokenFrom(shareLink: string): string {
+  const trimmed = shareLink.trim();
+  const match = /\/shared-wishlist\/([^/?#\s]+)/.exec(trimmed);
+  const token = match ? match[1] : trimmed;
+  try {
+    return decodeURIComponent(token);
+  } catch {
+    return token;
+  }
+}
+
+/**
+ * Reads a wishlist through Auth-REST-API's public endpoints, the ones the app's
+ * public and shared wishlist pages use: by the owner's email, or by a share
+ * link's token. No session token is sent.
+ */
+export async function fetchPublicWishlist(lookup: PublicWishlistLookup): Promise<PublicWishlist> {
+  const query =
+    "email" in lookup
+      ? `by-email?email=${encodeURIComponent(lookup.email)}`
+      : `by-token?token=${encodeURIComponent(lookup.shareToken)}`;
+  const res = await fetch(`${apiBaseUrl()}/api/wishlist/public/${query}`, { cache: "no-store" });
   const json = (await res.json().catch(() => null)) as
     | { found?: boolean; user?: { name: string } | null; items?: WishlistItem[]; error?: string }
     | null;
   if (!res.ok) throw new ApiError(json?.error ?? `API returned ${res.status}`, res.status);
-  if (!json?.found || !json.user) throw new ApiError(`No wishlist found for ${email}.`, 404);
+  if (!json?.found || !json.user) {
+    throw new ApiError(
+      "email" in lookup ? `No wishlist found for ${lookup.email}.` : "No wishlist found for that share link.",
+      404,
+    );
+  }
   return { ownerName: json.user.name, items: (json.items ?? []).map(withoutImage) };
 }
 

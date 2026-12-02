@@ -3,13 +3,16 @@ import http from "node:http";
 import type { AddressInfo } from "node:net";
 
 export const VALID_TOKEN = "test-token";
+/** A personal access token. The mock treats it like a session, as Auth-REST-API does on data routes. */
+export const VALID_PAT = "tw_pat_test-personal-access-token";
+export const SHARE_TOKEN = "share.abc.sig";
 export const OWNER_EMAIL = "owner@example.com";
 
 export interface MockState {
   items: Record<string, unknown>[];
   todos: Record<string, unknown>[];
   meCalls: number;
-  publicCalls: { email: string; sentAuth: boolean }[];
+  publicCalls: { lookup: string; sentAuth: boolean }[];
   scrapeCalls: { url: string; clientId: string }[];
 }
 
@@ -53,12 +56,18 @@ export async function startMockApi() {
 
     // Public endpoint: no login. Records whether a caller leaked a token to it.
     if (url.pathname === "/api/wishlist/public/by-email") {
-      state.publicCalls.push({ email: url.searchParams.get("email") ?? "", sentAuth: !!req.headers.authorization });
+      state.publicCalls.push({ lookup: `email:${url.searchParams.get("email")}`, sentAuth: !!req.headers.authorization });
       if (url.searchParams.get("email") !== OWNER_EMAIL) return send(200, { found: false, user: null, items: [] });
       return send(200, { found: true, user: { name: "Test" }, items: state.items });
     }
+    if (url.pathname === "/api/wishlist/public/by-token") {
+      state.publicCalls.push({ lookup: `token:${url.searchParams.get("token")}`, sentAuth: !!req.headers.authorization });
+      if (url.searchParams.get("token") !== SHARE_TOKEN) return send(400, { error: "Invalid share link" });
+      return send(200, { found: true, user: { name: "Test" }, items: state.items });
+    }
 
-    if (req.headers.authorization !== `Bearer ${VALID_TOKEN}`) return send(401, { error: "Unauthorized" });
+    const auth = req.headers.authorization;
+    if (auth !== `Bearer ${VALID_TOKEN}` && auth !== `Bearer ${VALID_PAT}`) return send(401, { error: "Unauthorized" });
 
     const path = url.pathname;
     const method = req.method!;
@@ -75,7 +84,7 @@ export async function startMockApi() {
       state.items.push(item);
       return send(201, { item });
     }
-    if (path === "/api/wishlist/share-link" && method === "POST") return send(200, { token: "share.abc.sig" });
+    if (path === "/api/wishlist/share-link" && method === "POST") return send(200, { token: SHARE_TOKEN });
     if (itemMatch) {
       const item = state.items.find((i) => i.item_id === Number(itemMatch[1]));
       if (!item) return send(404, { error: "Wishlist item not found" });
@@ -101,7 +110,18 @@ export async function startMockApi() {
       const body = await readJson(req);
       const todo = state.todos.find((t) => t.todo_id === body.todo_id);
       if (!todo) return send(404, { error: "Todo not found" });
-      return send(200, { todo: Object.assign(todo, { completed: body.completed }) });
+      const { todo_id: _id, ...changes } = body;
+      return send(200, { todo: Object.assign(todo, changes) });
+    }
+    const todoMatch = /^\/api\/todos\/(\d+)$/.exec(path);
+    if (todoMatch) {
+      const todo = state.todos.find((t) => t.todo_id === Number(todoMatch[1]));
+      if (!todo) return send(404, { error: "Todo not found" });
+      if (method === "GET") return send(200, { todo });
+      if (method === "DELETE") {
+        state.todos = state.todos.filter((t) => t !== todo);
+        return send(200, { message: "Todo deleted successfully" });
+      }
     }
     send(404, { error: "Not found" });
   });

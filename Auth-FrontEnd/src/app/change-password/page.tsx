@@ -28,7 +28,7 @@ export default async function ChangePasswordPage() {
         <CardHeader>
           <CardTitle>Change Password</CardTitle>
           <CardDescription className="text-muted-foreground">
-            Update your account password.
+            Update your account password. This also revokes your access tokens.
           </CardDescription>
         </CardHeader>
         <CardContent>

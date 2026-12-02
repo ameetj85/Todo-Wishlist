@@ -37,7 +37,7 @@ export function defineTool<S extends z.ZodObject>(def: ToolDef<S>): ToolDef<S> {
 export class SignInRequiredError extends Error {
   constructor(toolName: string) {
     super(
-      `${toolName} changes or reads private data, so it needs sign-in: send the session token as "Authorization: Bearer <token>".`,
+      `${toolName} changes or reads private data, so it needs sign-in: send a personal access token (created on the app's Access Tokens page) or a session token as "Authorization: Bearer <token>".`,
     );
   }
 }

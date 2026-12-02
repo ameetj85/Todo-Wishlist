@@ -11,9 +11,9 @@ A Next.js service that gives AI models access to a user's wishlist and todos. It
 
 | Tool | Kind | Sign-in | Calls |
 |---|---|---|---|
-| `get-wishlist` | read | **none**, takes `email` | `GET /api/wishlist/public/by-email` |
-| `get-wishlist-unpurchased` | read | **none**, takes `email` | same, then keeps unpurchased items only |
-| `get-wishlist-item` | read | **none**, takes `email` + `itemId` | same, then picks the item |
+| `get-wishlist` | read | **none**, takes `email` or `shareLink` | `GET /api/wishlist/public/by-email` or `/public/by-token` |
+| `get-wishlist-unpurchased` | read | **none**, takes `email` or `shareLink` | same, then keeps unpurchased items only |
+| `get-wishlist-item` | read | **none**, takes `email` or `shareLink`, plus `itemId` | same, then picks the item |
 | `get-todos` | read | token | `GET /api/todos` (optional filters: due today or overdue, open only) |
 | `create-share-link` | read | token | `POST /api/wishlist/share-link`, returned as `APP_URL/shared-wishlist/<token>` |
 | `add-wishlist-item` | write | token | `POST /api/wishlist` |
@@ -21,9 +21,15 @@ A Next.js service that gives AI models access to a user's wishlist and todos. It
 | `delete-wishlist-item` | destructive | token | `DELETE /api/wishlist/:id`. Refuses purchased items unless called with `confirmPurchased: true`, matching the web UI. |
 | `add-item-from-url` | write | token | URL scraper API `POST /scrape`, then `POST /api/wishlist`. Only offered when the scraper is configured. |
 | `add-todo` | write | token | `POST /api/todos` |
+| `update-todo` | write | token | `PUT /api/todos` (name, description, category, due date; `dueDate: null` clears it) |
 | `complete-todo` | write | token | `PUT /api/todos` |
+| `delete-todo` | destructive | token | `DELETE /api/todos/:id` |
 
-The three public tools read the same data as the app's public wishlist page, which Auth-REST-API already serves to anyone with an email. They never send a token. Todos are private, so `get-todos` stays behind sign-in.
+The three public tools read the same data as the app's public and shared wishlist pages. They never send a token.
+- **`shareLink`** takes the full link the app or `create-share-link` gives out (`https://…/shared-wishlist/<token>`), or just the token. Share links can't be guessed, so prefer them over email when sharing with someone.
+- **`email`** works for anyone's wishlist, as the app's public page does.
+
+Todos are private, so `get-todos` stays behind sign-in.
 
 Item images (`item_image`) are never returned to the model. `add-item-from-url` still saves the scraped image.
 
@@ -38,19 +44,56 @@ Item images (`item_image`) are never returned to the model. `add-item-from-url` 
 Sign-in is optional on `/mcp`, so any MCP client can connect with just the URL:
 - **No `Authorization` header:** the request runs anonymously. Only the three public wishlist tools work; every other tool answers that it needs sign-in.
 - **A valid token:** every tool works.
-- **A token that is invalid or expired:** 401, so the client learns its session is bad.
+- **A token that is invalid, expired or revoked:** 401, so the client learns its token is bad.
 
 `/api/chat` always requires sign-in. It tells the model the user's own email so it can use the public wishlist tools on their list.
 
-Auth-REST-API issues **opaque session tokens**, not JWTs. You get one from `POST /api/auth/login`, and it is stored in the `sessions` table. To sign in, a request sends it as:
+To sign in, a request sends a token as:
 
 ```
-Authorization: Bearer <session token>
+Authorization: Bearer <token>
 ```
 
-- The token is checked by calling Auth-REST-API `GET /api/auth/me`. A successful check is remembered for `AUTH_CACHE_TTL_MS` (60s by default), so a token revoked by logout can keep working here for up to that long.
-- Tools forward the token to Auth-REST-API, so they always act as the calling user.
+Two kinds of token work:
+
+| Token | Where it comes from | Lifetime | Use it for |
+|---|---|---|---|
+| **Personal access token** (`tw_pat_…`) | The app's **Access Tokens** page (profile menu) | 7, 30, 90 or 365 days, or never; revocable | MCP clients: Claude Desktop, Claude Code, anything you configure once |
+| Session token | `POST /api/auth/login` | 24 hours (`SESSION_EXPIRY_HOURS`) | `/api/chat` from the web app, quick tests |
+
+Personal access tokens only reach wishlist, todo and `/me` data. Auth-REST-API refuses them (403) on account routes: tokens, sessions, password, admin. Changing or resetting the password revokes all of them.
+
+- The token is checked by calling Auth-REST-API `GET /api/auth/me`. A successful check is remembered for `AUTH_CACHE_TTL_MS` (60s by default), but tools forward the token to Auth-REST-API on every call, so a revoked token stops reaching data immediately.
+- Tools act as the token's user.
 - The token is never a tool argument, so the model never sees it.
+
+### Connecting a client with a personal access token
+
+Create a token on the app's Access Tokens page, then:
+
+- **Claude Code:**
+
+  ```bash
+  claude mcp add --transport http wishlist https://<mcp-host>/mcp --header "Authorization: Bearer tw_pat_..."
+  ```
+
+- **Clients that only launch local (stdio) servers**, such as Claude Desktop's config file, use [`mcp-remote`](https://www.npmjs.com/package/mcp-remote):
+
+  ```json
+  {
+    "mcpServers": {
+      "wishlist": {
+        "command": "npx",
+        "args": ["mcp-remote", "https://<mcp-host>/mcp", "--header", "Authorization:${AUTH_HEADER}"],
+        "env": { "AUTH_HEADER": "Bearer tw_pat_..." }
+      }
+    }
+  }
+  ```
+
+  The space-free `Authorization:${AUTH_HEADER}` form is deliberate: some clients split arguments on spaces.
+
+- **Clients that only take a URL** (no headers) connect anonymously and get the three public tools.
 
 Rate limits are per caller, in memory: `MCP_RATE_LIMIT_PER_MIN` (120) and `CHAT_RATE_LIMIT_PER_MIN` (20). Over the limit, the service returns 429 with `Retry-After`.
 

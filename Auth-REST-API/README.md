@@ -131,6 +131,20 @@ Auth endpoints are under `/api/auth`, Todo endpoints are under `/api/todos`, Wis
 | `POST` | `/reset-password`  | —    | Reset password with token  |
 | `GET`  | `/health`          | —    | Health check               |
 
+### Access Token Endpoints
+
+Personal access tokens (`tw_pat_…`) are long-lived tokens for MCP and other API clients.
+- **Where they work:** `/api/todos`, `/api/wishlist` and `/api/auth/me`.
+- **Where they don't:** every other protected route refuses them with `403` and `code: "SESSION_REQUIRED"`. That includes logout, sessions, change-password, these endpoints and admin routes.
+- **Storage:** only a SHA-256 hash is stored. The token itself is returned once, when it is created.
+- **Revocation:** changing or resetting the password revokes all of a user's tokens.
+
+| Method   | Endpoint                 | Auth       | Description                                                                            |
+| -------- | ------------------------ | ---------- | -------------------------------------------------------------------------------------- |
+| `GET`    | `/api/access-tokens`     | 🔒 session | List active tokens (name, prefix, created, expires, last used)                         |
+| `POST`   | `/api/access-tokens`     | 🔒 session | Create: `{ name, expires_in_days }`, where days is 7, 30, 90 (default), 365 or `null` (never); max 20 active |
+| `DELETE` | `/api/access-tokens/:id` | 🔒 session | Revoke a token                                                                         |
+
 ### Todo Endpoints
 
 | Method   | Endpoint             | Auth | Description      |
