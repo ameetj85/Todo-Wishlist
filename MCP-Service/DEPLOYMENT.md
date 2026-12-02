@@ -1,0 +1,243 @@
+# Deploying MCP-Service to the VPS
+
+MCP-Service runs on the same VPS as Auth-FrontEnd and Auth-REST-API. pm2 runs it as its own process, `mcp-service`, on `127.0.0.1:3100`. It talks to Auth-REST-API over localhost and stores no data of its own, so deploying it never touches the database or the other two apps.
+
+Sections:
+1. [Before you start](#1-before-you-start)
+2. [First deploy](#2-first-deploy)
+3. [Check it works](#3-check-it-works)
+4. [Deploying updates](#4-deploying-updates)
+5. [Rolling back](#5-rolling-back)
+6. [Making it reachable from outside (optional)](#6-making-it-reachable-from-outside-optional)
+7. [Troubleshooting](#7-troubleshooting)
+
+---
+
+## 1. Before you start
+
+You need:
+
+- **SSH access** to the VPS, with the repo already cloned there (the same clone Auth-FrontEnd and Auth-REST-API run from).
+- **Node.js 20.19 or newer**: `node -v`.
+- **pm2**: `pm2 -v`.
+- **Auth-REST-API running on the VPS.** Note its local port (`PORT` in its `.env`, default 3000). Check with `curl -s http://127.0.0.1:<port>/health`.
+- **Port 3100 free**: `ss -ltnp | grep 3100` should print nothing.
+- **Your settings**, ready to paste (see the table below). At minimum: an Anthropic API key, if you want `/api/chat`.
+
+### Settings (`.env.local`)
+
+All settings live in `MCP-Service/.env.local` on the VPS. Git ignores this file, so each machine has its own copy, and it is never pulled or overwritten by `git pull`. Next.js loads it automatically at start-up.
+
+| Variable | Required | Value on the VPS |
+|---|---|---|
+| `API_BASE_URL` | Yes | Auth-REST-API's local address, e.g. `http://127.0.0.1:3000`. No trailing slash. |
+| `APP_URL` | For share links | The frontend's public URL, e.g. `https://your-domain`. Used to build `/shared-wishlist/<token>` links. |
+| `ANTHROPIC_API_KEY` | For `/api/chat` | Your Anthropic API key. Without it, `/mcp` still works but chat requests fail. |
+| `ANTHROPIC_MODEL` | No | Defaults to `claude-opus-5-5`. |
+| `URL_SCRAPER_API_URL` | For `add-item-from-url` | The URL scraper service's address. |
+| `SCRAPER_JWT_SECRET` | For `add-item-from-url` | The secret the scraper verifies tokens with (the same value as Auth-FrontEnd's `JWT_SECRET`). |
+| `SCRAPER_CLIENT_ID` | For `add-item-from-url` | A client id the scraper accepts. |
+| `AUTH_CACHE_TTL_MS` | No | How long a checked session token is remembered. Default `60000` (60s); `0` turns it off. |
+| `MCP_RATE_LIMIT_PER_MIN` | No | Requests per minute per caller on `/mcp`. Default `120`. |
+| `CHAT_RATE_LIMIT_PER_MIN` | No | Requests per minute per caller on `/api/chat`. Default `20`. |
+
+`add-item-from-url` only appears in the tool list when all three scraper variables are set. Leave them empty to turn it off.
+
+Never put real values in `.env.example`. It is committed to git.
+
+---
+
+## 2. First deploy
+
+Run these on the VPS.
+
+**1. Get the code.**
+
+```bash
+cd <repo root>            # the folder that holds Auth-FrontEnd, Auth-REST-API and MCP-Service
+git checkout main
+git pull
+cd MCP-Service
+```
+
+**2. Create `.env.local`** from the template, then fill in the values from the table above.
+
+```bash
+cp .env.example .env.local
+nano .env.local
+chmod 600 .env.local      # only your user can read the secrets
+```
+
+**3. Install and build.**
+
+```bash
+npm ci
+npm run build
+```
+
+Use `npm ci`, not `npm install`. It installs exactly what `package-lock.json` lists. The build should end with a route list that includes `/mcp` and `/api/chat`.
+
+**4. Start it under pm2.**
+
+```bash
+pm2 start ecosystem.config.cjs
+pm2 save                  # remember it, so it restarts after a reboot
+```
+
+`ecosystem.config.cjs` runs `next start -p 3100 -H 127.0.0.1` with the app name `mcp-service`. If `pm2 startup` has never been run on this VPS, run it once and follow what it prints; that is what brings pm2's saved apps back after a reboot.
+
+Run one instance only. Don't use pm2 cluster mode (`-i`). The rate limits and the token cache live in memory, so several instances would each keep their own.
+
+---
+
+## 3. Check it works
+
+**It is running:**
+
+```bash
+pm2 status mcp-service                  # status should be "online"
+pm2 logs mcp-service --lines 30         # look for "Ready" and no errors
+curl -i -X POST http://127.0.0.1:3100/mcp
+```
+
+Any HTTP response from `curl` means the service is up. `Connection refused` means it isn't.
+
+**The tools work, using the MCP Inspector from your own machine.** The service only listens on localhost, so open an SSH tunnel first:
+
+```bash
+# On your machine, in one terminal: forward local port 3100 to the VPS's 3100
+ssh -L 3100:127.0.0.1:3100 <user>@<vps>
+
+# In a second terminal on your machine:
+npx @modelcontextprotocol/inspector
+```
+
+In the Inspector, choose **Streamable HTTP** with URL `http://localhost:3100/mcp`.
+
+1. **Without any header:** List Tools should show all the tools. `get-wishlist` with your email should return your list. Any other tool should say it needs sign-in.
+2. **With a session token:** get one from the live API, either from a login request or from your browser's storage for the app. Add the header `Authorization: Bearer <token>`. `get-todos` should now return your todos.
+
+Session tokens expire after 24 hours (Auth-REST-API's `SESSION_EXPIRY_HOURS`).
+
+**Chat works** (only if `ANTHROPIC_API_KEY` is set), from the VPS:
+
+```bash
+curl -N -X POST http://127.0.0.1:3100/api/chat \
+  -H "content-type: application/json" -H "Authorization: Bearer <token>" \
+  -d '{"messages":[{"id":"1","role":"user","parts":[{"type":"text","text":"What is still unpurchased on my wishlist?"}]}]}'
+```
+
+You should see a stream of events ending with Claude's answer.
+
+---
+
+## 4. Deploying updates
+
+```bash
+cd <repo root> && git pull
+cd MCP-Service
+npm ci
+npm run build
+pm2 restart mcp-service
+```
+
+Then confirm the new build is the one running. A rebuild that didn't take effect has caused confusing failures on this VPS before.
+
+```bash
+git log --oneline -1                    # the commit you expect
+cat .next/BUILD_ID; ls -l .next/BUILD_ID   # timestamp should be from the build you just ran
+pm2 logs mcp-service --lines 20
+```
+
+If you changed `.env.local`, restart for the change to apply: `pm2 restart mcp-service`. A rebuild isn't needed.
+
+Deploying MCP-Service doesn't require restarting `smashing` (the frontend) or Auth-REST-API. If a release also changes those, deploy them their usual way.
+
+---
+
+## 5. Rolling back
+
+```bash
+cd <repo root>
+git log --oneline -10 -- MCP-Service    # find the last good commit
+git checkout <good-commit> -- MCP-Service
+cd MCP-Service && npm ci && npm run build && pm2 restart mcp-service
+```
+
+This changes only the MCP-Service folder. Afterwards, `git status` will show it as modified. When a fix is merged, run `git checkout main -- MCP-Service` and do a normal update.
+
+To stop the service completely: `pm2 stop mcp-service`. To remove it from pm2: `pm2 delete mcp-service && pm2 save`.
+
+---
+
+## 6. Making it reachable from outside (optional)
+
+By default nothing outside the VPS can reach the service. Hosted chat clients (and Claude Desktop on another machine without a tunnel) need a public HTTPS address.
+
+**Before you do this, know what becomes public:**
+
+- **Anyone on the internet can read any user's wishlist by email** through the three public tools. They can already do this through the app's public wishlist page, but an MCP endpoint makes it easy to automate.
+- **Everything else still needs a valid session token.** That includes todos and every tool that changes data.
+- **Rate limits apply per caller,** but only within this one process.
+
+**Use a separate subdomain** such as `mcp.your-domain`, and expose only `/mcp`. Don't add these paths under the frontend's domain: the frontend has its own `/api/...` routes, and `/api/chat` would clash with them. Leave `/api/chat` unexposed until a frontend chat panel needs it.
+
+Example nginx site (`/etc/nginx/sites-available/mcp`):
+
+```nginx
+server {
+    server_name mcp.your-domain;
+
+    location = /mcp {
+        proxy_pass http://127.0.0.1:3100/mcp;
+        proxy_http_version 1.1;
+
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-For $remote_addr;   # the rate limiter uses this for anonymous callers
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header Authorization $http_authorization;
+
+        # MCP responses can stream; don't buffer them or cut them off early
+        proxy_buffering off;
+        proxy_cache off;
+        proxy_read_timeout 300s;
+    }
+
+    location / {
+        return 404;
+    }
+
+    listen 80;
+}
+```
+
+Then enable it and add HTTPS:
+
+```bash
+sudo ln -s /etc/nginx/sites-available/mcp /etc/nginx/sites-enabled/mcp
+sudo nginx -t && sudo systemctl reload nginx
+sudo certbot --nginx -d mcp.your-domain    # adds the HTTPS listener and the redirect
+```
+
+Point the subdomain's DNS A record at the VPS before running certbot. The MCP URL for clients is then `https://mcp.your-domain/mcp`.
+
+The rate limiter reads `X-Forwarded-For`, which `$remote_addr` above sets from the real client address. Set it this way, not with `$proxy_add_x_forwarded_for`: that appends to whatever the client sent, so a caller could fake their IP and dodge the limit.
+
+---
+
+## 7. Troubleshooting
+
+Start with `pm2 logs mcp-service`; errors go to the separate error log (`pm2 logs mcp-service --err`).
+
+| Symptom | Likely cause | Fix |
+|---|---|---|
+| `curl` gets `Connection refused` | The process isn't running, or crashed on start | `pm2 status`, then the error log. A missing build (`.next` absent) is the usual cause: run `npm run build`. |
+| Every signed-in call fails with a 401 | Token expired (24h), or `API_BASE_URL` points at the wrong place | Get a fresh token. Check `curl -s $API_BASE_URL/health` from the VPS. |
+| Public tools say "No wishlist found for …" | No account with that email | Check the address. Emails are matched case-insensitively. |
+| Every tool fails with a connection error | Auth-REST-API is down or on a different port | Check its pm2 process and `API_BASE_URL`. |
+| `add-item-from-url` is missing from the tool list | One of the three scraper variables is empty | Set all three, then `pm2 restart mcp-service`. |
+| `add-item-from-url` says the site blocked the lookup | The store served a bot-check page to the scraper | Add the item by hand with `add-wishlist-item`. |
+| `/api/chat` fails straight away | `ANTHROPIC_API_KEY` missing or wrong | Set it in `.env.local` and restart. |
+| 429 "Too many requests" | Over the per-minute limit | Wait for the `Retry-After` seconds, or raise the limit in `.env.local`. |
+| Code changes don't seem to apply | The build or restart didn't happen | See [Deploying updates](#4-deploying-updates): check the commit and `.next/BUILD_ID`. |
+| A logged-out session still works for a short while | Token checks are cached for 60s | Expected. Lower or disable it with `AUTH_CACHE_TTL_MS`. |

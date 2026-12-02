@@ -98,6 +98,8 @@ curl -N -X POST http://localhost:3100/api/chat \
 
 ## Deploying (VPS, pm2)
 
+Full steps, checks, rollback, the optional nginx route and troubleshooting: [DEPLOYMENT.md](DEPLOYMENT.md). In short:
+
 ```bash
 # Create .env.local on the server first (it is not in git); set API_BASE_URL to Auth-REST-API's local address
 npm ci && npm run build
