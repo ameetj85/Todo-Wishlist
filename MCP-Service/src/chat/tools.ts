@@ -1,5 +1,5 @@
 import { tool, type ToolSet } from "ai";
-import { allTools } from "../tools";
+import { allTools, invokeTool } from "../tools";
 
 /**
  * The same tools MCP exposes, wired straight to their functions for the chat
@@ -13,7 +13,7 @@ export function buildChatTools(token: string): ToolSet {
       tool({
         description: def.description,
         inputSchema: def.input,
-        execute: (input: unknown) => def.run(input as never, token),
+        execute: (input: unknown) => invokeTool(def, input, token),
       }),
     ]),
   );

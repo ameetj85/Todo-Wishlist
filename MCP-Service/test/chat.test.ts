@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { after, before, test } from "node:test";
 import { MockLanguageModelV4, convertArrayToReadableStream } from "ai/test";
-import { startMockApi, VALID_TOKEN } from "./helpers";
+import { OWNER_EMAIL, startMockApi, VALID_TOKEN } from "./helpers";
 
 let api: Awaited<ReturnType<typeof startMockApi>>;
 
@@ -42,11 +42,14 @@ const userAsks = [{ id: "1", role: "user" as const, parts: [{ type: "text" as co
 
 test("a read tool runs without approval", async () => {
   const { streamChat } = await import("../src/chat/stream");
-  const result = await streamChat({ model: modelCalling("get-wishlist", {}), token: VALID_TOKEN, messages: userAsks });
+  const model = modelCalling("get-wishlist", { email: OWNER_EMAIL });
+  const result = await streamChat({ model, token: VALID_TOKEN, userEmail: OWNER_EMAIL, messages: userAsks });
   const steps = await result.steps;
   const toolResult = steps[0].content.find((p) => p.type === "tool-result");
   assert.ok(toolResult, "get-wishlist should have executed");
   assert.equal(await result.text, "done");
+  // The model is told the user's email so it can look up their own wishlist.
+  assert.match(JSON.stringify(model.doStreamCalls[0].prompt), new RegExp(`email is ${OWNER_EMAIL}`));
 });
 
 test("a write tool pauses for approval and does not run", async () => {
@@ -55,6 +58,7 @@ test("a write tool pauses for approval and does not run", async () => {
   const result = await streamChat({
     model: modelCalling("add-wishlist-item", { title: "Sneaky item" }),
     token: VALID_TOKEN,
+    userEmail: OWNER_EMAIL,
     messages: userAsks,
   });
   const steps = await result.steps;

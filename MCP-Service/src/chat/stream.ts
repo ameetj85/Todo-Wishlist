@@ -2,7 +2,7 @@ import { convertToModelMessages, stepCountIs, streamText, type LanguageModel, ty
 import { buildChatTools, chatToolApproval } from "./tools";
 
 export const CHAT_INSTRUCTIONS = [
-  "You help the signed-in user with their own wishlist and todos.",
+  "You help the signed-in user with their wishlist and todos, and can look up anyone's public wishlist by email.",
   "Use the tools to look things up rather than guessing, and look up item_id or todo_id values before changing anything.",
   "Wishlist priority values are 0 = low, 1 = medium, 2 = high.",
   "Adding, changing, completing or deleting anything asks the user for approval first; if they deny it, accept that and don't retry.",
@@ -13,15 +13,18 @@ export const CHAT_INSTRUCTIONS = [
 export async function streamChat({
   model,
   token,
+  userEmail,
   messages,
 }: {
   model: LanguageModel;
   token: string;
+  /** The wishlist read tools look up by email, so the model needs the user's own. */
+  userEmail: string;
   messages: UIMessage[];
 }) {
   return streamText({
     model,
-    instructions: CHAT_INSTRUCTIONS,
+    instructions: `${CHAT_INSTRUCTIONS} The signed-in user's email is ${userEmail}; use it for their own wishlist.`,
     messages: await convertToModelMessages(messages),
     tools: buildChatTools(token),
     toolApproval: chatToolApproval(),

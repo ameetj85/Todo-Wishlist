@@ -1,5 +1,5 @@
 import type { CallToolResult, McpServer, ServerContext } from "@modelcontextprotocol/server";
-import { allTools, type ToolDef } from "../tools";
+import { allTools, invokeTool, type ToolDef } from "../tools";
 
 function textResult(data: unknown): CallToolResult {
   return { content: [{ type: "text", text: JSON.stringify(data, null, 2) }] };
@@ -18,18 +18,19 @@ function annotationsFor(def: ToolDef) {
   };
 }
 
-/** Exposes every tool in src/tools over MCP. */
+/**
+ * Exposes every tool in src/tools over MCP. The endpoint accepts anonymous
+ * requests so public tools work from any chat client; tools with auth "user"
+ * refuse to run unless withMcpAuth verified a session token.
+ */
 export function registerTools(server: McpServer) {
   for (const def of allTools()) {
     server.registerTool(
       def.name,
       { title: def.title, description: def.description, inputSchema: def.input, annotations: annotationsFor(def) },
       async (args: unknown, ctx: ServerContext) => {
-        // withMcpAuth verified this token before the request reached the handler.
-        const token = ctx.http?.authInfo?.token;
-        if (!token) return errorResult(new Error("Not authenticated."));
         try {
-          return textResult(await def.run(args as never, token));
+          return textResult(await invokeTool(def, args, ctx.http?.authInfo?.token));
         } catch (err) {
           return errorResult(err);
         }

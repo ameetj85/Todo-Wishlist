@@ -70,6 +70,27 @@ export async function apiRequest<T>(
   return json as T;
 }
 
+export interface PublicWishlist {
+  ownerName: string;
+  items: WishlistItem[];
+}
+
+/**
+ * Reads a wishlist by its owner's email through Auth-REST-API's public endpoint,
+ * the same one the app's public wishlist page uses. No token is sent.
+ */
+export async function fetchPublicWishlist(email: string): Promise<PublicWishlist> {
+  const res = await fetch(`${apiBaseUrl()}/api/wishlist/public/by-email?email=${encodeURIComponent(email)}`, {
+    cache: "no-store",
+  });
+  const json = (await res.json().catch(() => null)) as
+    | { found?: boolean; user?: { name: string } | null; items?: WishlistItem[]; error?: string }
+    | null;
+  if (!res.ok) throw new ApiError(json?.error ?? `API returned ${res.status}`, res.status);
+  if (!json?.found || !json.user) throw new ApiError(`No wishlist found for ${email}.`, 404);
+  return { ownerName: json.user.name, items: (json.items ?? []).map(withoutImage) };
+}
+
 /** Drops item_image: base64 blobs would flood the model's context. */
 export function withoutImage(item: WishlistItem & { item_image?: unknown }): WishlistItem {
   const { item_image: _image, ...rest } = item;

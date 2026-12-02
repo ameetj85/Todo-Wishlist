@@ -9,19 +9,21 @@ A Next.js service that gives AI models access to a user's wishlist and todos. It
 
 ## Tools
 
-| Tool | Kind | Calls |
-|---|---|---|
-| `get-wishlist` | read | `GET /api/wishlist` |
-| `get-wishlist-unpurchased` | read | `GET /api/wishlist`, then keeps unpurchased items only |
-| `get-wishlist-item` | read | `GET /api/wishlist/:id` |
-| `create-share-link` | read | `POST /api/wishlist/share-link`, returned as `APP_URL/shared-wishlist/<token>` |
-| `add-wishlist-item` | write | `POST /api/wishlist` |
-| `update-wishlist-item` | write | `PUT /api/wishlist/:id` |
-| `delete-wishlist-item` | destructive | `DELETE /api/wishlist/:id`. Refuses purchased items unless called with `confirmPurchased: true`, matching the web UI. |
-| `add-item-from-url` | write | URL scraper API `POST /scrape`, then `POST /api/wishlist`. Only offered when the scraper is configured. |
-| `get-todos` | read | `GET /api/todos` (optional filters: due today or overdue, open only) |
-| `add-todo` | write | `POST /api/todos` |
-| `complete-todo` | write | `PUT /api/todos` |
+| Tool | Kind | Sign-in | Calls |
+|---|---|---|---|
+| `get-wishlist` | read | **none**, takes `email` | `GET /api/wishlist/public/by-email` |
+| `get-wishlist-unpurchased` | read | **none**, takes `email` | same, then keeps unpurchased items only |
+| `get-wishlist-item` | read | **none**, takes `email` + `itemId` | same, then picks the item |
+| `get-todos` | read | token | `GET /api/todos` (optional filters: due today or overdue, open only) |
+| `create-share-link` | read | token | `POST /api/wishlist/share-link`, returned as `APP_URL/shared-wishlist/<token>` |
+| `add-wishlist-item` | write | token | `POST /api/wishlist` |
+| `update-wishlist-item` | write | token | `PUT /api/wishlist/:id` |
+| `delete-wishlist-item` | destructive | token | `DELETE /api/wishlist/:id`. Refuses purchased items unless called with `confirmPurchased: true`, matching the web UI. |
+| `add-item-from-url` | write | token | URL scraper API `POST /scrape`, then `POST /api/wishlist`. Only offered when the scraper is configured. |
+| `add-todo` | write | token | `POST /api/todos` |
+| `complete-todo` | write | token | `PUT /api/todos` |
+
+The three public tools read the same data as the app's public wishlist page, which Auth-REST-API already serves to anyone with an email. They never send a token. Todos are private, so `get-todos` stays behind sign-in.
 
 Item images (`item_image`) are never returned to the model. `add-item-from-url` still saves the scraped image.
 
@@ -29,11 +31,18 @@ Item images (`item_image`) are never returned to the model. `add-item-from-url` 
 - In `/api/chat`, write and destructive tools pause for the user's approval before running (AI SDK `toolApproval`). The client handles this. With `useChat`, call `addToolApprovalResponse({ id, approved })` and resend.
 - Over MCP, tools carry `readOnlyHint` / `destructiveHint` annotations, and the client (e.g. Claude Desktop) decides when to ask.
 
-**Adding a tool:** define it with `defineTool()` in `src/tools/` and list it in that file's export. Both MCP and chat pick it up. Set `kind` to `write` or `destructive` if it changes data.
+**Adding a tool:** define it with `defineTool()` in `src/tools/` and list it in that file's export. Both MCP and chat pick it up. Set `kind` to `write` or `destructive` if it changes data. Set `auth: "public"` only for data Auth-REST-API already serves without a login; everything else is `auth: "user"`.
 
 ## How the token is passed
 
-Auth-REST-API issues **opaque session tokens**, not JWTs. You get one from `POST /api/auth/login`, and it is stored in the `sessions` table. Every request to this service sends it as:
+Sign-in is optional on `/mcp`, so any MCP client can connect with just the URL:
+- **No `Authorization` header:** the request runs anonymously. Only the three public wishlist tools work; every other tool answers that it needs sign-in.
+- **A valid token:** every tool works.
+- **A token that is invalid or expired:** 401, so the client learns its session is bad.
+
+`/api/chat` always requires sign-in. It tells the model the user's own email so it can use the public wishlist tools on their list.
+
+Auth-REST-API issues **opaque session tokens**, not JWTs. You get one from `POST /api/auth/login`, and it is stored in the `sessions` table. To sign in, a request sends it as:
 
 ```
 Authorization: Bearer <session token>
@@ -92,4 +101,4 @@ npm ci && npm run build
 pm2 start ecosystem.config.cjs     # app name: mcp-service, port 3100
 ```
 
-Keep port 3100 bound to localhost, and don't add a public nginx route until it's needed. Anyone with a valid session token could use `/mcp`, and the rate limits are per process only.
+pm2 binds port 3100 to localhost. To use `/mcp` from a hosted chat client you will need a public HTTPS route (nginx). Before adding one, note that anyone can then read any wishlist by email through it (as they already can through the app's public page), and the rate limits are per process only.

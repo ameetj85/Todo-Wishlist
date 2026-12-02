@@ -3,11 +3,13 @@ import http from "node:http";
 import type { AddressInfo } from "node:net";
 
 export const VALID_TOKEN = "test-token";
+export const OWNER_EMAIL = "owner@example.com";
 
 export interface MockState {
   items: Record<string, unknown>[];
   todos: Record<string, unknown>[];
   meCalls: number;
+  publicCalls: { email: string; sentAuth: boolean }[];
   scrapeCalls: { url: string; clientId: string }[];
 }
 
@@ -22,6 +24,7 @@ function freshState(): MockState {
       { todo_id: 2, user_id: "u1", name: "Taxes", description: "File taxes", due_date: null, remind_me: false, reminder_date: null, reminder_sent: false, created_date: "2026-01-01", category: "Admin", completed: true },
     ],
     meCalls: 0,
+    publicCalls: [],
     scrapeCalls: [],
   };
 }
@@ -46,16 +49,24 @@ export async function startMockApi() {
       res.writeHead(status, { "content-type": "application/json" });
       res.end(JSON.stringify(body));
     };
+    const url = new URL(req.url!, "http://x");
+
+    // Public endpoint: no login. Records whether a caller leaked a token to it.
+    if (url.pathname === "/api/wishlist/public/by-email") {
+      state.publicCalls.push({ email: url.searchParams.get("email") ?? "", sentAuth: !!req.headers.authorization });
+      if (url.searchParams.get("email") !== OWNER_EMAIL) return send(200, { found: false, user: null, items: [] });
+      return send(200, { found: true, user: { name: "Test" }, items: state.items });
+    }
+
     if (req.headers.authorization !== `Bearer ${VALID_TOKEN}`) return send(401, { error: "Unauthorized" });
 
-    const url = new URL(req.url!, "http://x");
     const path = url.pathname;
     const method = req.method!;
     const itemMatch = /^\/api\/wishlist\/(\d+)$/.exec(path);
 
     if (path === "/api/auth/me") {
       state.meCalls++;
-      return send(200, { user: { id: "u1", email: "a@b.c", name: "Test", isVerified: true } });
+      return send(200, { user: { id: "u1", email: OWNER_EMAIL, name: "Test", isVerified: true } });
     }
     if (path === "/api/wishlist" && method === "GET") return send(200, { items: state.items });
     if (path === "/api/wishlist" && method === "POST") {

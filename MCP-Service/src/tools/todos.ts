@@ -3,7 +3,7 @@ import { apiRequest, type Todo } from "../lib/api";
 import { defineTool, type ToolDef } from "./define";
 
 const AUTH_NOTE =
-  "The user is identified by the session token in the request's Authorization header, so never ask for or pass a token.";
+  "Requires sign-in: the user is identified by the session token in the request's Authorization header, so never ask for or pass a token. Todos are private, so there is no lookup by email.";
 
 export const getTodos = defineTool({
   name: "get-todos",
@@ -17,6 +17,7 @@ export const getTodos = defineTool({
     openOnly: z.boolean().optional().describe("true leaves out completed todos."),
   }),
   kind: "read",
+  auth: "user",
   async run({ dueTodayOrOverdue, openOnly }, token) {
     const query = dueTodayOrOverdue ? "?due_today_open=1" : "";
     const { todos } = await apiRequest<{ todos: Todo[] }>(token, "GET", `/api/todos${query}`);
@@ -40,6 +41,7 @@ export const addTodo = defineTool({
       .describe("YYYY-MM-DD."),
   }),
   kind: "write",
+  auth: "user",
   async run({ name, description, category, dueDate }, token) {
     const { todo } = await apiRequest<{ todo: Todo }>(token, "POST", "/api/todos", {
       name,
@@ -60,6 +62,7 @@ export const completeTodo = defineTool({
     completed: z.boolean().optional().describe("Defaults to true."),
   }),
   kind: "write",
+  auth: "user",
   async run({ todoId, completed }, token) {
     const { todo } = await apiRequest<{ todo: Todo }>(token, "PUT", "/api/todos", {
       todo_id: todoId,

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { after, before, beforeEach, describe, test } from "node:test";
 import { createMCPClient, type MCPClient } from "@ai-sdk/mcp";
-import { startMockApi, startMockScraper, serveHandler, VALID_TOKEN, type MockState } from "./helpers";
+import { OWNER_EMAIL, startMockApi, startMockScraper, serveHandler, VALID_TOKEN, type MockState } from "./helpers";
 
 const SCRAPER_SECRET = "scraper-test-secret";
 const EXEC_OPTS = { toolCallId: "t", messages: [], context: {} } as never;
@@ -14,13 +14,15 @@ let state: MockState;
 let clearAuthCache: () => void;
 let client: MCPClient;
 
-async function connect(token: string) {
-  return createMCPClient({ transport: { type: "http", url: mcpUrl, headers: { Authorization: `Bearer ${token}` } } });
+async function connect(token?: string) {
+  return createMCPClient({
+    transport: { type: "http", url: mcpUrl, headers: token ? { Authorization: `Bearer ${token}` } : {} },
+  });
 }
 
 /** Calls a tool and parses its JSON text result. */
-async function call(name: string, args: Record<string, unknown> = {}) {
-  const tools = await client.tools();
+async function call(name: string, args: Record<string, unknown> = {}, via: MCPClient = client) {
+  const tools = await via.tools();
   const result = (await tools[name].execute!(args as never, EXEC_OPTS)) as {
     isError?: boolean;
     content: { type: string; text: string }[];
@@ -57,25 +59,61 @@ after(async () => {
 });
 
 describe("auth", () => {
-  test("rejects a request with no token", async () => {
-    const res = await fetch(mcpUrl, {
-      method: "POST",
-      headers: { "content-type": "application/json", accept: "application/json, text/event-stream" },
-      body: '{"jsonrpc":"2.0","id":1,"method":"tools/list"}',
-    });
-    assert.equal(res.status, 401);
+  test("anonymous callers can use the public wishlist tools, and no token is sent to the API", async () => {
+    const anon = await connect();
+    try {
+      const sent = state.publicCalls.length;
+      for (const [name, args] of [
+        ["get-wishlist", { email: OWNER_EMAIL }],
+        ["get-wishlist-unpurchased", { email: OWNER_EMAIL }],
+        ["get-wishlist-item", { email: OWNER_EMAIL, itemId: 1 }],
+      ] as const) {
+        const res = await call(name, args, anon);
+        assert.ok(!res.isError, `${name}: ${res.text}`);
+      }
+      assert.equal(state.publicCalls.length - sent, 3);
+      assert.ok(state.publicCalls.every((c) => !c.sentAuth), "public lookups must not carry a token");
+    } finally {
+      await anon.close();
+    }
   });
 
-  test("rejects a bad token", async () => {
+  test("anonymous callers are refused by every protected tool, and nothing changes", async () => {
+    const anon = await connect();
+    try {
+      const items = JSON.stringify(state.items);
+      const todos = JSON.stringify(state.todos);
+      for (const [name, args] of [
+        ["get-todos", {}],
+        ["create-share-link", {}],
+        ["add-wishlist-item", { title: "Sneaky" }],
+        ["update-wishlist-item", { itemId: 1, priority: 0 }],
+        ["delete-wishlist-item", { itemId: 1, confirmPurchased: true }],
+        ["add-item-from-url", { url: "https://shop.example/x" }],
+        ["add-todo", { name: "x", description: "x", category: "x" }],
+        ["complete-todo", { todoId: 1 }],
+      ] as const) {
+        const res = await call(name, args, anon);
+        assert.ok(res.isError, `${name} should be refused`);
+        assert.match(res.text, /needs sign-in/, name);
+      }
+      assert.equal(JSON.stringify(state.items), items);
+      assert.equal(JSON.stringify(state.todos), todos);
+    } finally {
+      await anon.close();
+    }
+  });
+
+  test("a token that is sent but invalid gets a 401, not anonymous access", async () => {
     await assert.rejects(connect("wrong-token"), /401/);
   });
 
   test("caches successful token checks", async () => {
     clearAuthCache();
     const before = state.meCalls;
-    await call("get-wishlist");
-    await call("get-wishlist");
     await call("get-todos");
+    await call("get-todos");
+    await call("create-share-link");
     assert.equal(state.meCalls - before, 1, "only the first request should call /api/auth/me");
   });
 });
@@ -106,22 +144,28 @@ describe("tool list", () => {
 
 describe("wishlist tools", () => {
   test("get-wishlist returns all items without images", async () => {
-    const { data, text } = await call("get-wishlist");
+    const { data, text } = await call("get-wishlist", { email: OWNER_EMAIL });
     assert.ok(data.count >= 2);
     assert.ok(!text.includes("item_image"));
   });
 
   test("get-wishlist-unpurchased filters out purchased items", async () => {
-    const { data } = await call("get-wishlist-unpurchased");
+    const { data } = await call("get-wishlist-unpurchased", { email: OWNER_EMAIL });
     assert.ok(data.items.every((i: { purchased: boolean }) => !i.purchased));
     assert.ok(data.items.some((i: { title: string }) => i.title === "Headphones"));
   });
 
   test("get-wishlist-item returns one item, and a clear error for a missing one", async () => {
-    assert.equal((await call("get-wishlist-item", { itemId: 1 })).data.item.title, "Headphones");
-    const missing = await call("get-wishlist-item", { itemId: 999 });
+    assert.equal((await call("get-wishlist-item", { email: OWNER_EMAIL, itemId: 1 })).data.item.title, "Headphones");
+    const missing = await call("get-wishlist-item", { email: OWNER_EMAIL, itemId: 999 });
     assert.ok(missing.isError);
     assert.match(missing.text, /not found/i);
+  });
+
+  test("an unknown email gets a clear error", async () => {
+    const res = await call("get-wishlist", { email: "nobody@example.com" });
+    assert.ok(res.isError);
+    assert.match(res.text, /No wishlist found for nobody@example.com/);
   });
 
   test("create-share-link returns a full frontend URL", async () => {
@@ -218,7 +262,7 @@ describe("chat tools", () => {
   test("chat tools call the API directly with the bound token", async () => {
     const { buildChatTools } = await import("../src/chat/tools");
     const tools = buildChatTools(VALID_TOKEN);
-    const result = (await tools["get-wishlist-item"].execute!({ itemId: 1 } as never, EXEC_OPTS)) as {
+    const result = (await tools["get-wishlist-item"].execute!({ email: OWNER_EMAIL, itemId: 1 } as never, EXEC_OPTS)) as {
       item: { title: string };
     };
     assert.equal(result.item.title, "Headphones");
