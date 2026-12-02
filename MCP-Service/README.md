@@ -69,11 +69,13 @@ test/           node:test suite against a mock API and a mock scraper
 ## Setup
 
 ```bash
-cp .env.example .env      # set ANTHROPIC_API_KEY, API_BASE_URL, APP_URL and the optional scraper vars
+cp .env.example .env.local   # set ANTHROPIC_API_KEY, API_BASE_URL, APP_URL and the optional scraper vars
 npm install
-npm run dev               # http://localhost:3100
-npm test                  # runs the MCP route in-process against mocks, no build needed
+npm run dev                  # http://localhost:3100
+npm test                     # runs the MCP route in-process against mocks, no build needed
 ```
+
+Put real values only in `.env.local`. Next.js loads it automatically, and git ignores it (`.env.*` in `.gitignore`). `.env.example` is committed, so it keeps placeholders only.
 
 For `add-item-from-url`, `SCRAPER_JWT_SECRET` must be the secret the scraper API verifies with (Auth-FrontEnd's `JWT_SECRET`). `SCRAPER_CLIENT_ID` must be a client id the scraper accepts.
 
@@ -97,6 +99,7 @@ curl -N -X POST http://localhost:3100/api/chat \
 ## Deploying (VPS, pm2)
 
 ```bash
+# Create .env.local on the server first (it is not in git); set API_BASE_URL to Auth-REST-API's local address
 npm ci && npm run build
 pm2 start ecosystem.config.cjs     # app name: mcp-service, port 3100
 ```
