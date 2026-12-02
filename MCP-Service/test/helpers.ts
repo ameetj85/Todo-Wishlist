@@ -66,6 +66,20 @@ export async function startMockApi() {
       return send(200, { found: true, user: { name: "Test" }, items: state.items });
     }
 
+    // Public "mark as purchased" endpoints, as the app's public and shared pages use them.
+    if (req.method === "PATCH" && (url.pathname === "/api/wishlist/public/purchased" || url.pathname === "/api/wishlist/public/by-token/purchased")) {
+      const body = await readJson(req);
+      const byToken = url.pathname.includes("by-token");
+      state.publicCalls.push({ lookup: byToken ? `mark-token:${body.token}` : `mark-email:${body.email}`, sentAuth: !!req.headers.authorization });
+      if (byToken && body.token !== SHARE_TOKEN) return send(400, { error: "Invalid share link" });
+      if (!byToken && body.email !== OWNER_EMAIL) return send(404, { error: "Wishlist owner not found" });
+      if (typeof body.purchased !== "boolean") return send(400, { error: "purchased must be a boolean" });
+      const item = state.items.find((i) => i.item_id === body.item_id);
+      if (!item) return send(404, { error: "Wishlist item not found" });
+      item.purchased = body.purchased;
+      return send(200, { item });
+    }
+
     const auth = req.headers.authorization;
     if (auth !== `Bearer ${VALID_TOKEN}` && auth !== `Bearer ${VALID_PAT}`) return send(401, { error: "Unauthorized" });
 

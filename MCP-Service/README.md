@@ -14,6 +14,7 @@ A Next.js service that gives AI models access to a user's wishlist and todos. It
 | `get-wishlist` | read | **none**, takes `email` or `shareLink` | `GET /api/wishlist/public/by-email` or `/public/by-token` |
 | `get-wishlist-unpurchased` | read | **none**, takes `email` or `shareLink` | same, then keeps unpurchased items only |
 | `get-wishlist-item` | read | **none**, takes `email` or `shareLink`, plus `itemId` | same, then picks the item |
+| `mark-wishlist-item-purchased` | write | **none**, takes `email` or `shareLink`, plus `itemId` and `purchased` (default `true`) | `PATCH /api/wishlist/public/purchased` or `/public/by-token/purchased` |
 | `get-todos` | read | token | `GET /api/todos` (optional filters: due today or overdue, open only) |
 | `create-share-link` | read | token | `POST /api/wishlist/share-link`, returned as `APP_URL/shared-wishlist/<token>` |
 | `add-wishlist-item` | write | token | `POST /api/wishlist` |
@@ -25,7 +26,7 @@ A Next.js service that gives AI models access to a user's wishlist and todos. It
 | `complete-todo` | write | token | `PUT /api/todos` |
 | `delete-todo` | destructive | token | `DELETE /api/todos/:id` |
 
-The three public tools read the same data as the app's public and shared wishlist pages. They never send a token.
+The four public tools do exactly what the app's public and shared wishlist pages let anyone do. Three of them read a wishlist; `mark-wishlist-item-purchased` lets a gift-giver mark an item as bought (or undo it) so others don't buy it too. They never send a token. In chat, marking an item still asks the user for approval first, like every other change.
 - **`shareLink`** takes the full link the app or `create-share-link` gives out (`https://…/shared-wishlist/<token>`), or just the token. Share links can't be guessed, so prefer them over email when sharing with someone.
 - **`email`** works for anyone's wishlist, as the app's public page does.
 
@@ -37,12 +38,12 @@ Item images (`item_image`) are never returned to the model. `add-item-from-url` 
 - In `/api/chat`, write and destructive tools pause for the user's approval before running (AI SDK `toolApproval`). The client handles this. With `useChat`, call `addToolApprovalResponse({ id, approved })` and resend.
 - Over MCP, tools carry `readOnlyHint` / `destructiveHint` annotations, and the client (e.g. Claude Desktop) decides when to ask.
 
-**Adding a tool:** define it with `defineTool()` in `src/tools/` and list it in that file's export. Both MCP and chat pick it up. Set `kind` to `write` or `destructive` if it changes data. Set `auth: "public"` only for data Auth-REST-API already serves without a login; everything else is `auth: "user"`.
+**Adding a tool:** define it with `defineTool()` in `src/tools/` and list it in that file's export. Both MCP and chat pick it up. Set `kind` to `write` or `destructive` if it changes data. Set `auth: "public"` only for what Auth-REST-API already allows without a login; everything else is `auth: "user"`.
 
 ## How the token is passed
 
 Sign-in is optional on `/mcp`, so any MCP client can connect with just the URL:
-- **No `Authorization` header:** the request runs anonymously. The tool list shows only the three public wishlist tools, so clients aren't offered tools they can't use. Calling any other tool by name fails.
+- **No `Authorization` header:** the request runs anonymously. The tool list shows only the four public wishlist tools (the three reads and `mark-wishlist-item-purchased`), so clients aren't offered tools they can't use. Calling any other tool by name fails.
 - **A valid token:** every tool works.
 - **A token that is invalid, expired or revoked:** 401, so the client learns its token is bad.
 
@@ -93,7 +94,7 @@ Create a token on the app's Access Tokens page, then:
 
   The space-free `Authorization:${AUTH_HEADER}` form is deliberate: some clients split arguments on spaces.
 
-- **Clients that only take a URL** (no headers) connect anonymously and get the three public tools.
+- **Clients that only take a URL** (no headers) connect anonymously and get the four public tools.
 
 ### Rate limits
 
@@ -105,7 +106,7 @@ Limits are kept in memory, per minute. Over a limit, the service returns 429 wit
 | Anonymous | Requests with no token, per IP | 30 | `MCP_ANON_RATE_LIMIT_PER_MIN` |
 | Signed in | Requests with a token, per token | 120 | `MCP_RATE_LIMIT_PER_MIN` |
 
-- **Why the anonymous limit is stricter:** the public tools can look up any wishlist by email, so scanning is kept slow.
+- **Why the anonymous limit is stricter:** the public tools can look up any wishlist, or mark its items purchased, by email, so scanning and misuse are kept slow.
 - **Why there is a per-IP ceiling:** it stops a client from rotating made-up tokens to dodge the per-token limit. Each made-up token would otherwise cost an Auth-REST-API lookup.
 - **Chat:** `/api/chat` has its own limit, `CHAT_RATE_LIMIT_PER_MIN` (20 per token).
 - **IP addresses** come from `X-Forwarded-For`, so behind nginx set it from `$remote_addr` (see DEPLOYMENT.md). Locally, without a proxy, all anonymous callers share one bucket.
@@ -173,7 +174,7 @@ curl -N -X POST http://localhost:3100/api/chat \
 `npm run smoke` connects to a running MCP-Service as a real MCP client and checks it against the real Auth-REST-API:
 - **Anonymous access:** only the public tools are listed, a public lookup works, and a made-up token gets a 401.
 - **Signed in:** the protected tools are listed, `get-todos` works, and a share link from `create-share-link` works for a public lookup.
-- **Writes (only with `SMOKE_WRITE=1`):** adds a todo, updates it, then deletes it again.
+- **Writes (only with `SMOKE_WRITE=1`):** adds a todo, updates it, then deletes it again. It also flips the first wishlist item's purchased flag through the share link and sets it back.
 
 ```bash
 SMOKE_MCP_URL=http://127.0.0.1:3100/mcp SMOKE_EMAIL=you@example.com SMOKE_TOKEN=tw_pat_... SMOKE_WRITE=1 npm run smoke

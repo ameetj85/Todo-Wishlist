@@ -2,6 +2,7 @@ import { z } from "zod";
 import {
   apiRequest,
   fetchPublicWishlist,
+  setPublicItemPurchased,
   shareTokenFrom,
   withoutImage,
   type PublicWishlistLookup,
@@ -87,6 +88,26 @@ export const getWishlistItem = defineTool({
     const item = items.find((i) => i.item_id === itemId);
     if (!item) throw new Error(`Wishlist item ${itemId} not found on ${ownerName}'s wishlist.`);
     return { owner: ownerName, item };
+  },
+});
+
+// --- Public write: the one change that needs no sign-in, because the app already
+// allows it without one. Gift-givers mark what they bought on someone else's list.
+
+export const markWishlistItemPurchased = defineTool({
+  name: "mark-wishlist-item-purchased",
+  title: "Mark a wishlist item as purchased",
+  description: `Mark an item on someone's wishlist as bought, so other gift-givers don't buy it too; purchased: false undoes it. This is the same thing the app's public and shared wishlist pages let anyone do without signing in. Use it when the user says they bought something from another person's list. Look up the item_id with get-wishlist first, using the same email or share link. The wishlist's owner can use update-wishlist-item instead. ${PUBLIC_NOTE}`,
+  input: z.object({
+    ...lookupFields,
+    itemId,
+    purchased: z.boolean().optional().describe("Defaults to true. false marks it as not purchased again."),
+  }),
+  kind: "write",
+  auth: "public",
+  async run({ itemId, purchased, ...lookup }) {
+    const item = await setPublicItemPurchased(toLookup(lookup), itemId, purchased ?? true);
+    return { updated: { item_id: item.item_id, title: item.title, purchased: item.purchased } };
   },
 });
 
@@ -213,6 +234,7 @@ export function wishlistTools(): ToolDef[] {
     getWishlist,
     getWishlistUnpurchased,
     getWishlistItem,
+    markWishlistItemPurchased,
     createShareLink,
     addWishlistItem,
     updateWishlistItem,

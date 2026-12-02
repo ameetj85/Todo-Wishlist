@@ -12,7 +12,10 @@ export interface SmokeOptions {
   email?: string;
   /** A personal access token (or session token) for the signed-in checks. */
   token?: string;
-  /** Also add, update and delete a todo. Needs `token`. */
+  /**
+   * Also add, update and delete a todo, and flip one wishlist item's purchased
+   * flag through a share link and back. Needs `token`. Everything is restored.
+   */
   write?: boolean;
   log?: (line: string) => void;
 }
@@ -23,7 +26,7 @@ export interface SmokeResult {
   skipped: string[];
 }
 
-const PUBLIC_TOOLS = ["get-wishlist", "get-wishlist-item", "get-wishlist-unpurchased"];
+const PUBLIC_TOOLS = ["get-wishlist", "get-wishlist-item", "get-wishlist-unpurchased", "mark-wishlist-item-purchased"];
 const EXEC = { toolCallId: "smoke", messages: [], context: {} } as never;
 
 async function connect(mcpUrl: string, token?: string): Promise<MCPClient> {
@@ -148,6 +151,23 @@ export async function runSmoke(options: SmokeOptions): Promise<SmokeResult> {
           }
           return `todo ${added.todo_id} created, updated and deleted`;
         });
+
+        if (anon && shareLink) {
+          await check("mark an item purchased by share link, then undo", async () => {
+            const { items } = await callTool(anon!, "get-wishlist", { shareLink });
+            if (items.length === 0) return "skipped: the wishlist is empty";
+            const item = items[0];
+            const flipped = (
+              await callTool(anon!, "mark-wishlist-item-purchased", { shareLink, itemId: item.item_id, purchased: !item.purchased })
+            ).updated;
+            try {
+              if (flipped.purchased === item.purchased) throw new Error("the purchased flag didn't change");
+            } finally {
+              await callTool(anon!, "mark-wishlist-item-purchased", { shareLink, itemId: item.item_id, purchased: item.purchased });
+            }
+            return `item ${item.item_id} flipped and restored`;
+          });
+        }
       } else {
         skip("write checks", "set SMOKE_WRITE=1 to add, update and delete a todo");
       }
