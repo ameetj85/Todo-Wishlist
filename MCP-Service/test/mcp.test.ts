@@ -89,11 +89,45 @@ describe("auth", () => {
     }
   });
 
+  test("mark-wishlist-item-purchased works without sign-in, by email or share link, and can be undone", async () => {
+    const anon = await connect();
+    try {
+      const sent = state.publicCalls.length;
+      const byEmail = await call("mark-wishlist-item-purchased", { email: OWNER_EMAIL, itemId: 1 }, anon);
+      assert.ok(!byEmail.isError, byEmail.text);
+      assert.deepEqual(byEmail.data.updated, { item_id: 1, title: "Headphones", purchased: true });
+      assert.equal(state.items.find((i) => i.item_id === 1)?.purchased, true);
+
+      const undo = await call("mark-wishlist-item-purchased", { shareLink: SHARE_TOKEN, itemId: 1, purchased: false }, anon);
+      assert.equal(undo.data.updated.purchased, false);
+      assert.equal(state.items.find((i) => i.item_id === 1)?.purchased, false);
+
+      const calls = state.publicCalls.slice(sent);
+      assert.deepEqual(calls.map((c) => c.lookup), [`mark-email:${OWNER_EMAIL}`, `mark-token:${SHARE_TOKEN}`]);
+      assert.ok(calls.every((c) => !c.sentAuth), "the public endpoints must not receive a token");
+    } finally {
+      await anon.close();
+    }
+  });
+
+  test("mark-wishlist-item-purchased gives clear errors and changes nothing on bad input", async () => {
+    const before = JSON.stringify(state.items);
+    const forged = await call("mark-wishlist-item-purchased", { shareLink: "forged.token.sig", itemId: 1 });
+    assert.ok(forged.isError);
+    assert.match(forged.text, /Invalid share link/);
+    const missing = await call("mark-wishlist-item-purchased", { email: OWNER_EMAIL, itemId: 999 });
+    assert.ok(missing.isError);
+    assert.match(missing.text, /not found/);
+    const neither = await call("mark-wishlist-item-purchased", { itemId: 1 });
+    assert.ok(neither.isError);
+    assert.equal(JSON.stringify(state.items), before);
+  });
+
   test("anonymous callers are only shown the public tools", async () => {
     const anon = await connect();
     try {
       const names = (await anon.listTools()).tools.map((t) => t.name).sort();
-      assert.deepEqual(names, ["get-wishlist", "get-wishlist-item", "get-wishlist-unpurchased"]);
+      assert.deepEqual(names, ["get-wishlist", "get-wishlist-item", "get-wishlist-unpurchased", "mark-wishlist-item-purchased"]);
     } finally {
       await anon.close();
     }
@@ -172,6 +206,7 @@ describe("tool list", () => {
       "get-wishlist",
       "get-wishlist-item",
       "get-wishlist-unpurchased",
+      "mark-wishlist-item-purchased",
       "update-todo",
       "update-wishlist-item",
     ]);
@@ -473,7 +508,7 @@ describe("chat tools", () => {
   test("write and destructive tools need approval; read tools don't", async () => {
     const { chatToolApproval } = await import("../src/chat/tools");
     const approval = chatToolApproval();
-    for (const name of ["add-wishlist-item", "update-wishlist-item", "delete-wishlist-item", "add-item-from-url", "add-todo", "complete-todo", "update-todo", "delete-todo"]) {
+    for (const name of ["add-wishlist-item", "update-wishlist-item", "delete-wishlist-item", "add-item-from-url", "add-todo", "complete-todo", "update-todo", "delete-todo", "mark-wishlist-item-purchased"]) {
       assert.equal(approval[name], "user-approval", name);
     }
     for (const name of ["get-wishlist", "get-wishlist-unpurchased", "get-wishlist-item", "create-share-link", "get-todos"]) {

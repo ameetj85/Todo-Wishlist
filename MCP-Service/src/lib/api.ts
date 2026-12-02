@@ -116,6 +116,31 @@ export async function fetchPublicWishlist(lookup: PublicWishlistLookup): Promise
   return { ownerName: json.user.name, items: (json.items ?? []).map(withoutImage) };
 }
 
+/**
+ * Marks an item on someone's wishlist as purchased (or not) through Auth-REST-API's
+ * public endpoints, the ones the app's public and shared wishlist pages use for
+ * gift-givers. No session token is sent.
+ */
+export async function setPublicItemPurchased(
+  lookup: PublicWishlistLookup,
+  itemId: number,
+  purchased: boolean,
+): Promise<WishlistItem> {
+  const [path, body] =
+    "email" in lookup
+      ? ["/api/wishlist/public/purchased", { email: lookup.email, item_id: itemId, purchased }]
+      : ["/api/wishlist/public/by-token/purchased", { token: lookup.shareToken, item_id: itemId, purchased }];
+  const res = await fetch(`${apiBaseUrl()}${path}`, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+    cache: "no-store",
+  });
+  const json = (await res.json().catch(() => null)) as { item?: WishlistItem; error?: string } | null;
+  if (!res.ok || !json?.item) throw new ApiError(json?.error ?? `API returned ${res.status}`, res.status);
+  return withoutImage(json.item);
+}
+
 /** Drops item_image: base64 blobs would flood the model's context. */
 export function withoutImage(item: WishlistItem & { item_image?: unknown }): WishlistItem {
   const { item_image: _image, ...rest } = item;

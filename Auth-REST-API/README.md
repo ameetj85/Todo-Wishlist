@@ -53,12 +53,57 @@ npm run dev        # development (runs the TypeScript directly, restarts on file
 | `npm run test:coverage` | Build, then run tests with coverage    |
 | `npm run lint`          | Lint with ESLint                       |
 | `npm run lint:fix`      | Auto-fix lint issues                   |
-| `npm run db:init`       | Initialize database schema             |
+| `npm run db:init`       | Create the database, or bring its schema up to date (`prisma db push`; adds new tables and columns). See [Updating your database after a schema change](#updating-your-database-after-a-schema-change) |
 | `npm run db:seed`       | Insert sample dev/test users and todos |
 | `npm run db:reset`      | ⚠️ Drop and recreate database          |
 | `npm run db:cleanup`    | Remove expired sessions & tokens       |
 | `npm run db:recompress-images` | One-off: re-encode stored wishlist images as ≤640px WebP. Dry run by default; add `-- --apply` to back up the database and write changes. Needs dev dependencies (`sharp`) |
 | `npm run check:env`     | Validate all environment variables     |
+
+### Updating your database after a schema change
+
+When `prisma/schema.prisma` changes, every database made from the old schema needs updating. PR #11's `access_tokens` table is an example. That means:
+- **Your local database** (`DB_PATH` in `.env`, default `data/auth.db`), after you `git pull`.
+- **The production database,** when deploying. On the VPS, follow the same steps through [MCP-Service/DEPLOYMENT.md](../MCP-Service/DEPLOYMENT.md#releases-that-change-auth-rest-api-or-the-frontend).
+
+`data/test.db` needs nothing: `npm test` brings its schema up to date on every run.
+
+**Did the pull change the schema?** Run this right after `git pull`. Any output means yes.
+
+```bash
+git diff ORIG_HEAD HEAD -- prisma/schema.prisma
+```
+
+**1. Back up the database.** This uses SQLite's own backup, which is safe even while the API is running. A plain `cp data/auth.db` is not: SQLite keeps recent changes in `auth.db-wal` until it folds them into the main file, so a copied `auth.db` alone can be missing data or be inconsistent. The command prints `integrity: ok` when the backup is good.
+
+```bash
+mkdir -p data/backup
+node -e 'const D=require("better-sqlite3");const [src,dst]=process.argv.slice(1);const db=new D(src,{readonly:true});db.backup(dst).then(()=>{db.close();const b=new D(dst,{readonly:true});console.log("backup:",dst,"integrity:",b.pragma("integrity_check",{simple:true}));b.close()}).catch(e=>{console.error("BACKUP FAILED:",e.message);process.exit(1)})'   data/auth.db "data/backup/auth.backup-$(date +%Y-%m-%dT%H-%M-%S).db"
+```
+
+**2. Update the schema.** `db:init` only adds what the schema has and the database lacks. If it ever warns that a change **would lose data**, stop and don't confirm; nothing has changed yet.
+
+```bash
+npm run db:init
+```
+
+**3. Check it.** This lists every table with its row count, for the live database and the backup side by side. New tables should appear, and every row count should match the backup.
+
+```bash
+node -e 'const D=require("better-sqlite3");for(const f of process.argv.slice(1)){const db=new D(f,{readonly:true});const t=db.prepare("select name from sqlite_master where type=? and name not like ? order by name").all("table","sqlite_%");console.log(f+": "+t.map(({name})=>name+"="+db.prepare(`select count(*) n from "${name}"`).get().n).join("  "));db.close()}'   data/auth.db data/backup/<the backup from step 1>
+```
+
+Restart the API (or `npm run dev`) so it uses the regenerated Prisma client.
+
+**Restoring a backup:**
+1. Stop the API.
+2. Copy the backup over `data/auth.db`.
+3. **Delete `data/auth.db-wal` and `data/auth.db-shm`** if they exist. They belong to the file you replaced, and SQLite would try to apply them to the restored one.
+4. Start the API.
+
+Backups made with step 1 are single, complete files. Don't keep `-wal` or `-shm` files next to a backup.
+
+Empty `auth.db-wal` and `auth.db-shm` files sometimes appear next to `auth.db` after opening it (the API does this whenever it runs). That's normal SQLite behaviour.
 
 ---
 
