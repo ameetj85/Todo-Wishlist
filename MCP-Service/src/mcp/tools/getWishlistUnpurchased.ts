@@ -8,7 +8,7 @@ export function registerGetWishlistUnpurchased(server: McpServer) {
     {
       title: "Get unpurchased wishlist items",
       description:
-        "this tool will retrieve the unpurchased items from a user's wishlist. A jwt token is expected to be passed in, and based on its values will retrieve a wishlist",
+        "Retrieve only the items on the signed-in user's wishlist that have not been purchased yet, with the same fields as get-wishlist. Use this for questions about what the user still wants or what to buy them. The user is identified by the session token in the request's Authorization header, so the tool takes no arguments.",
       annotations: { readOnlyHint: true },
     },
     async (ctx) => {

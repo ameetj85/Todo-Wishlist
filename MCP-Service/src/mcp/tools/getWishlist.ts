@@ -8,7 +8,7 @@ export function registerGetWishlist(server: McpServer) {
     {
       title: "Get wishlist",
       description:
-        "retrieve the description for a user's wishlist. This tool expects a jwt token to be passed in, and based on its values will retrieve a wishlist",
+        "Retrieve every item on the signed-in user's wishlist, purchased or not, with each item's title, description, url, price, priority (0 = low, 1 = medium, 2 = high), quantity and purchased flag. The user is identified by the session token in the request's Authorization header, so the tool takes no arguments.",
       annotations: { readOnlyHint: true },
     },
     async (ctx) => {
