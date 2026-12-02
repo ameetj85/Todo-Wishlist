@@ -283,7 +283,8 @@ Every merged pull request in the repository, oldest first, and what deploying it
 | #13 | 2026-12-02 | `1e8a7ec` | Anonymous callers see only public tools, stricter anonymous limits, tool-call log, `npm run smoke` | MCP-Service | No | [Deploying updates](#4-deploying-updates) | Optional, with defaults: `MCP_ANON_RATE_LIMIT_PER_MIN`, `MCP_IP_RATE_LIMIT_PER_MIN`, `LOG_TOOL_CALLS` |
 | #14 | 2026-12-02 | `ee2f7ab` | Deployment guide: release history and VPS catch-up path | none (docs) | No | Nothing to deploy | none |
 | #15 | 2026-12-02 | `edd5daf` | `mark-wishlist-item-purchased` for gift-givers; safe database backup and restore steps in the docs | MCP-Service (code); docs for Auth-REST-API | No | [Deploying updates](#4-deploying-updates) | none |
-| #16 | 2026-12-02 | see `gh pr view 16` | Access Tokens page shows a ready-made Claude Desktop config as well as the Claude Code command; full release history; Claude Desktop setup guide | Frontend; docs | No | Frontend deploy | Optional: `MCP_PUBLIC_URL` in the frontend's `.env` fills in the address |
+| #16 | 2026-12-02 | `dcab2cd` | Access Tokens page shows a ready-made Claude Desktop config as well as the Claude Code command; full release history; Claude Desktop setup guide | Frontend; docs | No | Frontend deploy | Optional: `MCP_PUBLIC_URL` in the frontend's `.env` fills in the address |
+| #17 | 2026-12-02 | see `gh pr view 17` | README: Claude Desktop setup details (no tunnel when MCP-Service runs locally; replacing `<mcp-url>`); #16 merge commit | none (docs) | No | Nothing to deploy | none |
 
 - **Frontend deploy:** `npm ci`, `npm run build` and `pm2 restart smashing` in `Auth-FrontEnd`, then hard-refresh open tabs.
 - **API deploy:** `npm ci` and `pm2 restart <api process>` in `Auth-REST-API`.
