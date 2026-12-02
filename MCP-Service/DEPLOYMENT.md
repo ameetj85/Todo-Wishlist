@@ -8,6 +8,8 @@ Sections:
 3. [Check it works](#3-check-it-works)
 4. [Deploying updates](#4-deploying-updates)
    - [Releases that change Auth-REST-API or the frontend](#releases-that-change-auth-rest-api-or-the-frontend)
+   - [Release history](#release-history)
+   - [Bringing the VPS up to date](#bringing-the-vps-up-to-date)
 5. [Rolling back](#5-rolling-back)
 6. [Making it reachable from outside (optional)](#6-making-it-reachable-from-outside-optional)
 7. [Troubleshooting](#7-troubleshooting)
@@ -93,6 +95,8 @@ pm2 save                  # remember it, so it restarts after a reboot
 
 Run one instance only. Don't use pm2 cluster mode (`-i`). The rate limits and the token cache live in memory, so several instances would each keep their own.
 
+**5. Check it.** Run the smoke test and the other checks in [Check it works](#3-check-it-works).
+
 ---
 
 ## 3. Check it works
@@ -170,6 +174,8 @@ cat .next/BUILD_ID; ls -l .next/BUILD_ID   # timestamp should be from the build 
 pm2 logs mcp-service --lines 20
 ```
 
+Then run the smoke test (see [Check it works](#3-check-it-works)). It ends with `PASSED` when the deploy is good.
+
 If you changed `.env.local`, restart for the change to apply: `pm2 restart mcp-service`. A rebuild isn't needed.
 
 Deploying MCP-Service on its own doesn't require restarting `smashing` (the frontend) or Auth-REST-API. If a release also changes those, follow the next section.
@@ -187,7 +193,11 @@ cd <repo root>
 git fetch
 git diff --stat HEAD origin/main -- Auth-REST-API Auth-FrontEnd MCP-Service
 git diff HEAD origin/main -- Auth-REST-API/prisma/schema.prisma   # any output = a database change: db:init needed
-``` Deploy in this order: **API, then frontend, then MCP-Service.** Then each app only ever talks to a version of the API that already has what it needs.
+```
+
+[Release history](#release-history) below lists which merged releases need this path.
+
+Deploy in this order: **API, then frontend, then MCP-Service.** Then each app only ever talks to a version of the API that already has what it needs.
 
 **1. Back up the database** (Auth-REST-API's SQLite file, `DB_PATH` in its `.env`, default `data/auth.db`).
 
@@ -226,6 +236,42 @@ Then run the smoke test from [Check it works](#3-check-it-works) for MCP-Service
 
 **To undo** the access tokens release: put the backup file back in place while the API is stopped, then roll each app back to the previous commit. Leaving the extra table in place is also harmless; older code ignores it.
 
+---
+
+### Release history
+
+Every merged release that touches MCP-Service, oldest first. A release's "Path" is what deploying it needs. When deploying several at once, follow the most demanding path among them.
+
+| PR | Release | Apps changed | Database change | Path | New settings |
+|---|---|---|---|---|---|
+| #9 | MCP-Service: MCP server with wishlist tools, `/api/chat` | MCP-Service | No | [First deploy](#2-first-deploy) | All of `.env.local` (first deploy) |
+| #10 | Deployment guide | none (docs) | No | Nothing to deploy | none |
+| #11 | Personal access tokens, share-link lookups, `update-todo` and `delete-todo` | Auth-REST-API, frontend, MCP-Service | **Yes:** `access_tokens` table | [Multi-app release](#releases-that-change-auth-rest-api-or-the-frontend) with `npm run db:init` | Optional: `MCP_PUBLIC_URL` in the frontend's `.env` |
+| #12 | Deployment guide for access tokens | none (docs) | No | Nothing to deploy | none |
+| #13 | Anonymous callers see only public tools, stricter anonymous limits, tool-call log, `npm run smoke` | MCP-Service | No | [Deploying updates](#4-deploying-updates) | Optional, with defaults: `MCP_ANON_RATE_LIMIT_PER_MIN`, `MCP_IP_RATE_LIMIT_PER_MIN`, `LOG_TOOL_CALLS` |
+
+When a new release is merged, add a row here.
+
+---
+
+### Bringing the VPS up to date
+
+As of December 2026 none of these releases is on the VPS, so deploying them all at once is a first deploy of MCP-Service combined with the access tokens release. In order:
+
+1. **Back up the database**, then **update Auth-REST-API and run `npm run db:init`**: steps 1 and 2 of [Releases that change Auth-REST-API or the frontend](#releases-that-change-auth-rest-api-or-the-frontend).
+2. **Update the frontend** (step 3 there). Sign in and check the profile menu has **Access Tokens**, then create a short-lived token (e.g. "VPS check", 7 days).
+3. **First deploy of MCP-Service:** [First deploy](#2-first-deploy), steps 1 to 4. It's a first deploy, so use `pm2 start ecosystem.config.cjs` and `pm2 save` rather than `pm2 restart`.
+4. **Check everything at once** with the token from step 2:
+
+   ```bash
+   cd <repo root>/MCP-Service
+   SMOKE_EMAIL=you@example.com SMOKE_TOKEN=tw_pat_... SMOKE_WRITE=1 npm run smoke
+   ```
+
+   A `PASSED` result covers the API (tokens, the new table), share links and every MCP tool path. Then revoke the token on the Access Tokens page.
+
+After this, later MCP-Service-only releases are a plain [Deploying updates](#4-deploying-updates).
+
 ## 5. Rolling back
 
 ```bash
@@ -236,6 +282,8 @@ cd MCP-Service && npm ci && npm run build && pm2 restart mcp-service
 ```
 
 This changes only the MCP-Service folder. Afterwards, `git status` will show it as modified. When a fix is merged, run `git checkout main -- MCP-Service` and do a normal update.
+
+After rolling back, run the smoke test to confirm the older version works. If you roll back past PR #13, the smoke test goes too (it arrived in that release), so check by hand with the MCP Inspector instead (see [Check it works](#3-check-it-works)).
 
 If the release also changed Auth-REST-API or the frontend, roll those back too, newest first (MCP-Service, then frontend, then API). For a database change, see **To undo** in [Releases that change Auth-REST-API or the frontend](#releases-that-change-auth-rest-api-or-the-frontend).
 
