@@ -1,6 +1,6 @@
 # Deploying MCP-Service to the VPS
 
-MCP-Service runs on the same VPS as Auth-FrontEnd and Auth-REST-API. pm2 runs it as its own process, `mcp-service`, on `127.0.0.1:3100`. It talks to Auth-REST-API over localhost and stores no data of its own, so deploying it never touches the database or the other two apps.
+MCP-Service runs on the same VPS as Auth-FrontEnd and Auth-REST-API. pm2 runs it as its own process, `mcp-service`, on `127.0.0.1:3100`. It talks to Auth-REST-API over localhost and stores no data of its own, so deploying MCP-Service on its own never touches the database or the other two apps. Some releases also change Auth-REST-API and the frontend; those follow [Releases that change Auth-REST-API or the frontend](#releases-that-change-auth-rest-api-or-the-frontend).
 
 Sections:
 1. [Before you start](#1-before-you-start)
@@ -22,6 +22,7 @@ You need:
 - **Node.js 20.19 or newer**: `node -v`.
 - **pm2**: `pm2 -v`.
 - **Auth-REST-API running on the VPS.** Note its local port (`PORT` in its `.env`, default 3000). Check with `curl -s http://127.0.0.1:<port>/health`.
+- **Personal access tokens available** (recommended): Auth-REST-API and the frontend on the access tokens release or later, with `npm run db:init` run. Check: the app's profile menu has **Access Tokens**. Without it, MCP-Service still works, but signed-in tools need a 24-hour session token.
 - **Port 3100 free**: `ss -ltnp | grep 3100` should print nothing.
 - **Your settings**, ready to paste (see the table below). At minimum: an Anthropic API key, if you want `/api/chat`.
 
@@ -38,7 +39,7 @@ All settings live in `MCP-Service/.env.local` on the VPS. Git ignores this file,
 | `URL_SCRAPER_API_URL` | For `add-item-from-url` | The URL scraper service's address. |
 | `SCRAPER_JWT_SECRET` | For `add-item-from-url` | The secret the scraper verifies tokens with (the same value as Auth-FrontEnd's `JWT_SECRET`). |
 | `SCRAPER_CLIENT_ID` | For `add-item-from-url` | A client id the scraper accepts. |
-| `AUTH_CACHE_TTL_MS` | No | How long a checked session token is remembered. Default `60000` (60s); `0` turns it off. |
+| `AUTH_CACHE_TTL_MS` | No | How long a checked token (session or access token) is remembered. Default `60000` (60s); `0` turns it off. |
 | `MCP_RATE_LIMIT_PER_MIN` | No | Requests per minute per caller on `/mcp`. Default `120`. |
 | `CHAT_RATE_LIMIT_PER_MIN` | No | Requests per minute per caller on `/api/chat`. Default `20`. |
 
@@ -115,12 +116,19 @@ npx @modelcontextprotocol/inspector
 
 In the Inspector, choose **Streamable HTTP** with URL `http://localhost:3100/mcp`.
 
-1. **Without any header:** List Tools should show all the tools. `get-wishlist` with your email should return your list. Any other tool should say it needs sign-in.
-2. **With a session token:** get one from the live API, either from a login request or from your browser's storage for the app. Add the header `Authorization: Bearer <token>`. `get-todos` should now return your todos.
+1. **Without any header:** List Tools should show all 13 tools (12 if the scraper variables aren't set). `get-wishlist` with your `email` should return your list. So should `get-wishlist` with a `shareLink` from the wishlist page's Create Link button. Any other tool should say it needs sign-in.
+2. **With a personal access token:** in the app, open the profile menu, then **Access Tokens**, and create one (e.g. "VPS check", 7 days). Add the header `Authorization: Bearer tw_pat_…`. `get-todos` should now return your todos. Revoke the token afterwards if it was only for this check.
+3. **A real client** (optional), still through the tunnel. In Claude Code:
 
-Session tokens expire after 24 hours (Auth-REST-API's `SESSION_EXPIRY_HOURS`).
+   ```bash
+   claude mcp add --transport http wishlist http://localhost:3100/mcp --header "Authorization: Bearer tw_pat_..."
+   ```
 
-**Chat works** (only if `ANTHROPIC_API_KEY` is set), from the VPS:
+   Then ask it "what's on my wishlist?". Remove it again with `claude mcp remove wishlist`.
+
+A session token (from a login request, or your browser's storage for the app) also works in place of an access token, but expires after 24 hours (Auth-REST-API's `SESSION_EXPIRY_HOURS`).
+
+**Chat works** (only if `ANTHROPIC_API_KEY` is set), from the VPS, with an access token or a session token:
 
 ```bash
 curl -N -X POST http://127.0.0.1:3100/api/chat \
@@ -152,13 +160,22 @@ pm2 logs mcp-service --lines 20
 
 If you changed `.env.local`, restart for the change to apply: `pm2 restart mcp-service`. A rebuild isn't needed.
 
-Deploying MCP-Service doesn't require restarting `smashing` (the frontend) or Auth-REST-API. If a release also changes those, deploy them their usual way.
+Deploying MCP-Service on its own doesn't require restarting `smashing` (the frontend) or Auth-REST-API. If a release also changes those, follow the next section.
 
 ---
 
 ### Releases that change Auth-REST-API or the frontend
 
-Some releases touch all three apps. The access tokens release is one: it adds an `access_tokens` table to Auth-REST-API's database and an Access Tokens page to the frontend. Deploy in this order: **API, then frontend, then MCP-Service.** Then each app only ever talks to a version of the API that already has what it needs.
+Some releases touch all three apps. The access tokens release (PR #11, December 2026) was one: it added an `access_tokens` table to Auth-REST-API's database and an Access Tokens page to the frontend.
+
+**How to tell whether a release needs this:** see what changed since the commit the VPS is running.
+
+```bash
+cd <repo root>
+git fetch
+git diff --stat HEAD origin/main -- Auth-REST-API Auth-FrontEnd MCP-Service
+git diff HEAD origin/main -- Auth-REST-API/prisma/schema.prisma   # any output = a database change: db:init needed
+``` Deploy in this order: **API, then frontend, then MCP-Service.** Then each app only ever talks to a version of the API that already has what it needs.
 
 **1. Back up the database** (Auth-REST-API's SQLite file, `DB_PATH` in its `.env`, default `data/auth.db`).
 
@@ -183,6 +200,18 @@ curl -s http://127.0.0.1:<api port>/health
 
 **4. Update MCP-Service** as in the steps above.
 
+**5. Check the release.** For the access tokens release:
+
+```bash
+# The new page loads (sign in first): open https://<your-domain>/access-tokens and create a token
+# The API accepts it on data routes...
+curl -s -H "Authorization: Bearer tw_pat_..." http://127.0.0.1:<api port>/api/auth/me
+# ...and refuses it on account routes (expect 403 and "SESSION_REQUIRED")
+curl -s -H "Authorization: Bearer tw_pat_..." http://127.0.0.1:<api port>/api/auth/sessions
+```
+
+Then repeat [Check it works](#3-check-it-works) for MCP-Service.
+
 **To undo** the access tokens release: put the backup file back in place while the API is stopped, then roll each app back to the previous commit. Leaving the extra table in place is also harmless; older code ignores it.
 
 ## 5. Rolling back
@@ -196,6 +225,8 @@ cd MCP-Service && npm ci && npm run build && pm2 restart mcp-service
 
 This changes only the MCP-Service folder. Afterwards, `git status` will show it as modified. When a fix is merged, run `git checkout main -- MCP-Service` and do a normal update.
 
+If the release also changed Auth-REST-API or the frontend, roll those back too, newest first (MCP-Service, then frontend, then API). For a database change, see **To undo** in [Releases that change Auth-REST-API or the frontend](#releases-that-change-auth-rest-api-or-the-frontend).
+
 To stop the service completely: `pm2 stop mcp-service`. To remove it from pm2: `pm2 delete mcp-service && pm2 save`.
 
 ---
@@ -206,8 +237,9 @@ By default nothing outside the VPS can reach the service. Hosted chat clients (a
 
 **Before you do this, know what becomes public:**
 
-- **Anyone on the internet can read any user's wishlist by email** through the three public tools. They can already do this through the app's public wishlist page, but an MCP endpoint makes it easy to automate.
-- **Everything else still needs a valid session token.** That includes todos and every tool that changes data.
+- **Anyone on the internet can read any user's wishlist by email** through the three public tools. They can already do this through the app's public wishlist page, but an MCP endpoint makes it easy to automate. Share links work too, but can't be guessed.
+- **Everything else still needs a valid token,** a personal access token or a session token. That includes todos and every tool that changes data. Access tokens can't reach account or admin routes.
+- **Which clients can sign in:** clients that can send a header (Claude Code, Claude Desktop through `mcp-remote`) use an access token; see the README's "Connecting a client" section. Clients that only take a URL connect anonymously and get the three public tools.
 - **Rate limits apply per caller,** but only within this one process.
 
 **Use a separate subdomain** such as `mcp.your-domain`, and expose only `/mcp`. Don't add these paths under the frontend's domain: the frontend has its own `/api/...` routes, and `/api/chat` would clash with them. Leave `/api/chat` unexposed until a frontend chat panel needs it.
@@ -262,7 +294,8 @@ Start with `pm2 logs mcp-service`; errors go to the separate error log (`pm2 log
 | Symptom | Likely cause | Fix |
 |---|---|---|
 | `curl` gets `Connection refused` | The process isn't running, or crashed on start | `pm2 status`, then the error log. A missing build (`.next` absent) is the usual cause: run `npm run build`. |
-| Every signed-in call fails with a 401 | Token expired (24h), or `API_BASE_URL` points at the wrong place | Get a fresh token. Check `curl -s $API_BASE_URL/health` from the VPS. |
+| Every signed-in call fails with a 401 | The token expired or was revoked (a session token after 24h; an access token after its expiry, a revoke, or a password change), or `API_BASE_URL` points at the wrong place | Create a new access token on the Access Tokens page. Check `curl -s $API_BASE_URL/health` from the VPS. |
+| Public tools say "Invalid share link" | The link was copied incompletely, or it's not one the app issued | Copy the whole link from the wishlist page's Create Link, or pass just the part after `/shared-wishlist/`. |
 | Public tools say "No wishlist found for …" | No account with that email | Check the address. Emails are matched case-insensitively. |
 | Every tool fails with a connection error | Auth-REST-API is down or on a different port | Check its pm2 process and `API_BASE_URL`. |
 | `add-item-from-url` is missing from the tool list | One of the three scraper variables is empty | Set all three, then `pm2 restart mcp-service`. |
@@ -274,3 +307,5 @@ Start with `pm2 logs mcp-service`; errors go to the separate error log (`pm2 log
 | An access token gets 403 "cannot be used here" | It was sent to an account route (tokens, sessions, password, admin) | By design: access tokens only reach wishlist, todo and `/me` data. Sign in for account changes. |
 | Every access token stopped working at once | The password was changed or reset, which revokes them all | Create new tokens on the Access Tokens page. |
 | The Access Tokens page errors, or the API logs "no such table: access_tokens" | `npm run db:init` wasn't run after deploying the API | Run it in `Auth-REST-API`, then restart the API. |
+| No **Access Tokens** item in the profile menu | The frontend wasn't rebuilt, or the browser tab is stale | Rebuild and restart `smashing`, then hard-refresh. |
+| `update-todo` or `delete-todo` is missing from the tool list | MCP-Service is on an older build | Deploy the latest MCP-Service and check `.next/BUILD_ID` (see [Deploying updates](#4-deploying-updates)). |
